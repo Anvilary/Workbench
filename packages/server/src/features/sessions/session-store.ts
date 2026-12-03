@@ -184,22 +184,39 @@ export interface AgencySessionPersistence {
   flush(): Promise<void>;
 }
 
+function sameHistorySnapshot(
+  a: readonly AgencyRuntimeSession[] | null,
+  b: readonly AgencyRuntimeSession[],
+): boolean {
+  if (a === null || a.length !== b.length) return false;
+  for (let i = 0; i < b.length; i += 1) {
+    if (a[i] === b[i]) continue;
+    if (JSON.stringify(a[i]) !== JSON.stringify(b[i])) return false;
+  }
+  return true;
+}
+
 /**
  * Live rows in `agency-sessions.json` (rewritten on every change), history rows in
  * `agency-sessions-history.json` (rewritten only when the set of history rows changes, e.g. a tab closes).
  * Both files use the regular store format, validated-backup recovery and schema checks.
  *
- * Crash safety: when a row moves to history, history is written first, then live. A crash in between leaves
- * the row in both files; load keeps the most recently updated copy, preferring closed history on timestamp
- * ties (multiple runtime changes can share a millisecond). Older builds read only the live file and simply
- * do not see history (it is not deleted).
+ * Crash and failure-boundary semantics:
+ * - Live -> history transitions write history first (`writeHistory`), then `live.save`.
+ * - History -> live transitions stage moved rows into history (`writeHistory`), then commit `live.save`
+ *   (the persistence commit point for the reopen transition), and finally prune moved rows from history.
+ * - Any `live.save` failure preserves `committedHistory` intact across retries instead of discarding it,
+ *   preventing repeated reopening failures from erasing retained history rows.
+ * - Once `live.save` succeeds after staging history, the live transition is durably committed (`load()`
+ *   prefers newer live `updatedAt`); a subsequent history cleanup failure marks `historyUncertain` for
+ *   recoverable cleanup on the next save/load rather than rejecting a committed operation.
  */
 export class SplitAgencySessionStore implements AgencySessionPersistence {
   private readonly live: AgencySessionStore;
   private readonly history: AgencySessionStore;
   private queue: Promise<void> = Promise.resolve();
-  private savedHistory: readonly AgencyRuntimeSession[] | null = null;
-  private loadedHistory: readonly AgencyRuntimeSession[] = [];
+  private committedHistory: readonly AgencyRuntimeSession[] | null = null;
+  private historyUncertain = true;
 
   constructor(readonly file: string, readonly historyFile: string = file.replace(/\.json$/, '') + '-history.json') {
     this.live = new AgencySessionStore(file);
@@ -219,51 +236,60 @@ export class SplitAgencySessionStore implements AgencySessionPersistence {
     // Live first (stable order for the runtime), then history in file order.
     const order = [...live.map(row => row.id), ...history.map(row => row.id)];
     const merged = [...new Set(order)].map(id => byId.get(id)!);
-    this.savedHistory = null;   // the first save rewrites both files in the split layout
-    this.loadedHistory = history;
+    this.committedHistory = history;
+    this.historyUncertain = false;
     return merged;
+  }
+
+  private async writeHistory(rows: readonly AgencyRuntimeSession[]): Promise<void> {
+    try {
+      await this.history.save(rows);
+      this.committedHistory = rows;
+      this.historyUncertain = false;
+    } catch (error) {
+      this.historyUncertain = true;
+      throw error;
+    }
   }
 
   save(sessions: readonly AgencyRuntimeSession[]): Promise<void> {
     const liveRows = sessions.filter(isLiveSession);
     const historyRows = sessions.filter(row => !isLiveSession(row));
     const perform = async (): Promise<void> => {
-      const previous = this.savedHistory;
-      const priorHistory = previous ?? this.loadedHistory;
+      const needsReconcile = this.committedHistory === null || this.historyUncertain;
+      if (needsReconcile) {
+        this.committedHistory = await this.history.load();
+        this.historyUncertain = false;
+      }
+      const priorHistory = this.committedHistory!;
       const liveIds = new Set(liveRows.map(row => row.id));
       // Keep any session moving from history -> live durable in history until live.save commits,
       // so a failed live write or crash cannot drop the reopened session from both files.
       const movingToLive = priorHistory.filter(row => liveIds.has(row.id));
       if (movingToLive.length > 0) {
         const stagingHistory = [...historyRows, ...movingToLive];
-        const stagingChanged =
-          previous === null ||
-          previous.length !== stagingHistory.length ||
-          stagingHistory.some((row, i) => row !== previous[i]);
-        if (stagingChanged) {
-          await this.history.save(stagingHistory);
-          this.savedHistory = stagingHistory;
-          this.loadedHistory = [];
+        if (needsReconcile || !sameHistorySnapshot(priorHistory, stagingHistory)) {
+          await this.writeHistory(stagingHistory);
         }
+        // Persistence commit point: once live.save commits, reopened sessions are durable in live storage.
         await this.live.save(liveRows);
-        await this.history.save(historyRows);
-        this.savedHistory = historyRows;
-        this.loadedHistory = [];
+        try {
+          await this.writeHistory(historyRows);
+        } catch (error) {
+          // Live commit succeeded; leave cleanup pending reconciliation on the next save or load.
+          this.historyUncertain = true;
+          console.warn('[agency] deferred history cleanup after live commit:', error);
+        }
         return;
       }
 
-      // Rows are immutable snapshots: identity comparison detects any change without serializing history.
-      const changed = previous === null || previous.length !== historyRows.length || historyRows.some((row, i) => row !== previous[i]);
-      if (changed) {
-        await this.history.save(historyRows);
-        this.savedHistory = historyRows;
-        this.loadedHistory = [];
+      if (needsReconcile || !sameHistorySnapshot(priorHistory, historyRows)) {
+        await this.writeHistory(historyRows);
       }
       await this.live.save(liveRows);
-      this.loadedHistory = [];
     };
     const next = this.queue.then(perform);
-    this.queue = next.catch(() => { this.savedHistory = null; });
+    this.queue = next.catch(() => undefined);
     return next;
   }
 

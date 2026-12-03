@@ -869,10 +869,10 @@ export class AgencySessionRuntime extends EventEmitter {
       const wasSelected = rows.find(s => s.tab?.id === tabId && s.tab.current)?.tab?.selected;
       const next = rows.filter(s => s.tab?.current && !s.tab.closedAt && s.tab.id !== tabId).sort((a,b) => a.tab!.order - b.tab!.order)[0];
       const changed: AgencyRuntimeSession[] = [];
-      const updatedAt = NOW();
       for (const row of rows) {
         if (!row.tab) continue;
         const tab = { ...row.tab };
+        const updatedAt = AT_LEAST_NOW(row.updatedAt);
         if (action === 'select') tab.selected = tab.current && !tab.closedAt && tab.id === tabId;
         else if (wasSelected) tab.selected = tab.current && tab.id === next?.tab?.id;
         if (tab.selected === row.tab.selected && tab.closedAt === row.tab.closedAt) continue;
@@ -884,7 +884,7 @@ export class AgencySessionRuntime extends EventEmitter {
       catch (error) {
         for (const row of changed) {
           const current = this.sessions.get(row.id)!;
-          this.sessions.set(row.id, { ...current, tab: row.tab });
+          this.sessions.set(row.id, { ...current, tab: row.tab, updatedAt: row.updatedAt });
         }
         throw error;
       }
