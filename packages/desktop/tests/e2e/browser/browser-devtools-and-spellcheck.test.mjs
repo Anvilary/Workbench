@@ -169,14 +169,10 @@ test('R6: real Electron custom dictionary ownership, 4-partition consistency, re
     await rm(tempRoot, { recursive: true, force: true });
   });
 
-  // Seed the versioned Chromium dictionary used by Electron 45.2.0. All
-  // disposable partitions share this file and can load it without a CDN race.
-  const dictionaryResponse = await fetch(
-    'https://chromium.googlesource.com/chromium/deps/hunspell_dictionaries.git/+/cee14e319bb7603a1157bb4d1e216be64ee82b77/en-US-10-2.bdic?format=TEXT',
-    { signal: AbortSignal.timeout(20000) },
-  );
-  assert.ok(dictionaryResponse.ok, `en-US dictionary fixture download returned ${dictionaryResponse.status}`);
-  const dictionary = Buffer.from(await dictionaryResponse.text(), 'base64');
+  // Seed the versioned Chromium dictionary used by Electron 45.2.0 from the
+  // local pinned fixture so disposable partitions initialize deterministically offline.
+  const dictionaryFixturePath = path.join(DESKTOP_ROOT, 'tests', 'fixtures', 'spellcheck', 'en-US-10-2.bdic');
+  const dictionary = await readFile(dictionaryFixturePath);
   assert.equal(createHash('sha256').update(dictionary).digest('hex'),
     'b0d80e6b6c5491879365e176ecbd98074602a663429bcfcfb0a5a8375c051f13');
   const dictionaryDir = path.join(desktopDataDir, 'Dictionaries');
