@@ -1103,8 +1103,14 @@ export const WorkspaceView = memo(function WorkspaceView({
     const offBridge = window.workbench?.subscribe((state) => {
       if (hasBlockingShortcutOverlay()) return;
       if (state.type === 'shortcut-action' && state.actionId) {
+        if (state.actionId === 'tabs.newBrowser') {
+          nativeLayoutCoordinator.notifyNativeShortcut();
+        }
         dispatchWorkspaceShortcut(state.actionId);
       } else if (state.type === 'new-tab-shortcut' || state.type === 'new-browser-tab-shortcut' || state.type === 'reopen-tab-shortcut') {
+        if (state.type === 'new-browser-tab-shortcut') {
+          nativeLayoutCoordinator.notifyNativeShortcut();
+        }
         dispatchWorkspaceShortcut(state.type);
       }
     });

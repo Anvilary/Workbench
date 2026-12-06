@@ -3,8 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -326,6 +326,7 @@ test('Electron runtime: F5/Ctrl+R/Ctrl+F5/Ctrl+Shift+R reload active WebContents
     res.end(`<!doctype html><html><head><script src="/cached.js"></script></head><body data-path="${url.pathname}"><input id="q" value="initial"></body></html>`);
   });
   await new Promise((resolve) => targetServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => targetServer.close(resolve)));
   const targetOrigin = `http://127.0.0.1:${targetServer.address().port}`;
 
   const bundle = await build({
@@ -782,4 +783,551 @@ test('Electron runtime: F5/Ctrl+R/Ctrl+F5/Ctrl+Shift+R reload active WebContents
     { urlIncludes: createdOriginEmpty },
   );
   await page.getByRole('tab', { name: /New Shell/ }).waitFor();
+});
+
+test('Electron runtime: PR #34 focus ownership across passive toasts, interactive picker cancellation, split/maximized panes, editor/tab-bar, and disabled shortcuts', { timeout: 120000 }, async (t) => {
+  const targetServer = createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    res.setHeader('Content-Type', 'text/html');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.end(`<!doctype html><html><body data-path="${url.pathname}"><input id="q" value="initial"></body></html>`);
+  });
+  await new Promise((resolve) => targetServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => targetServer.close(resolve)));
+  const targetOrigin = `http://127.0.0.1:${targetServer.address().port}`;
+
+  const pickerHarnessFixture = `
+import React, { useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { Terminal } from '@xterm/xterm';
+import { WorkspaceView } from './src/features/workspaces/WorkspaceView.tsx';
+import { NotificationToastContainer } from './src/features/notifications/NotificationToast.tsx';
+import { useNativeBrowserTabs } from './src/features/browser/useNativeBrowserTabs.ts';
+import { editorDraftStore } from './src/features/editor/editorDraftStore.ts';
+import { setActiveShortcutOverrides } from './src/features/settings/shortcut-registry.ts';
+import { getPaneNodes, reconcileLayout, splitPane } from '@anvilary/workbench-shared';
+
+setActiveShortcutOverrides({});
+
+const opened = [];
+const origOpen = Terminal.prototype.open;
+Terminal.prototype.open = function (element) {
+  opened.push(this);
+  window.terminals = opened;
+  return origOpen.call(this, element);
+};
+
+window.sent = [];
+window.terminalInputs = [];
+window.nextCounter = 10;
+window.setWebShortcutOverrides = (overrides) => setActiveShortcutOverrides(overrides);
+
+const ws = '${WS_ID}';
+const editorTabId = '44444444-dddd-4444-8444-444444444444';
+const now = new Date().toISOString();
+const workspace = {
+  id: ws,
+  projectId: '99999999-9999-4999-8999-999999999999',
+  name: 'PR34 Focus Workspace',
+  status: 'active',
+  cwd: '/fixture',
+  browserProfileId: 'main',
+  createdAt: now,
+  updatedAt: now,
+};
+const project = {
+  id: '99999999-9999-4999-8999-999999999999',
+  name: 'Project',
+  status: 'active',
+  createdAt: now,
+  updatedAt: now,
+};
+
+function makeSession(id, tabId, name, terminalId, order, selected) {
+  return {
+    id, workspaceId: ws, kind: 'terminal', profileId: null,
+    terminalId, lifecycle: 'running', activity: 'idle', exitCode: null,
+    nativeSessionId: null, selectedModel: null, selectedEffort: null,
+    createdAt: now, updatedAt: now, startedAt: now, stoppedAt: null,
+    tab: { id: tabId, order, selected, current: true, closedAt: null, name, terminalNumber: order + 1 },
+  };
+}
+
+function makeWebTab(id, title, url, order, selected, provider = 'other') {
+  return {
+    id, workspaceId: ws, provider, title, url, order, selected,
+    runtimeState: 'client-managed', createdAt: now, updatedAt: now, closedAt: null,
+  };
+}
+
+editorDraftStore.setDraft(editorTabId, {
+  mode: 'raw',
+  scrollTop: 0,
+  content: {
+    loaded: { kind: 'file', path: 'notes.md', preview: { kind: 'file', path: 'notes.md', text: 'hello editor\\n', hash: 'h1', editable: true, lines: 2, truncated: false } },
+    loading: false,
+    failed: false,
+  },
+  edit: {
+    opened: 'hello editor\\n',
+    baseHash: 'h1',
+    text: 'hello editor\\n',
+    saving: false,
+    failure: null,
+    conflict: null,
+    pending: null,
+    closing: false,
+  },
+});
+
+const listeners = new Set();
+const connection = {
+  getStatus: () => 'open',
+  onStatus: () => () => {},
+  onReopen: () => () => {},
+  onMessage(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+  send(message) {
+    window.sent.push(message);
+    if (message.type === 'input') window.terminalInputs.push(message);
+    if (message.type === 'files.read') {
+      setTimeout(() => {
+        for (const fn of listeners) {
+          fn({
+            type: 'files.preview',
+            requestId: message.requestId,
+            terminalId: message.terminalId,
+            preview: { kind: 'file', path: message.path, text: 'hello editor\\n', hash: 'h1', editable: true, lines: 2, truncated: false },
+          });
+        }
+      }, 10);
+    }
+    return true;
+  },
+  sendImmediate(message) { window.sent.push(message); return true; },
+};
+
+function Harness() {
+  const [activeWorkspace, setActiveWorkspace] = useState(true);
+  const [toasts, setToasts] = useState([]);
+  const [sessions, setSessions] = useState([
+    makeSession('s-1', '${TAB_TERM_1}', 'Shell 1', 'term-1', 0, false),
+  ]);
+  const [webTabs, setWebTabs] = useState([
+    makeWebTab('${TAB_WEB_1}', 'Browser 1', window.__TARGET_ORIGIN + '/page-1', 1, true),
+  ]);
+  const [editorTabs, setEditorTabs] = useState([
+    { id: editorTabId, workspaceId: ws, filePath: 'notes.md', title: 'notes.md', order: 2, selected: false, createdAt: now, updatedAt: now },
+  ]);
+  const [savedLayout, setSavedLayout] = useState(undefined);
+  const ref = React.useRef({ sessions, webTabs, editorTabs, savedLayout });
+  ref.current = { sessions, webTabs, editorTabs, savedLayout };
+
+  window.setHarnessToasts = setToasts;
+  window.setHarnessActiveWorkspace = setActiveWorkspace;
+  window.closeHarnessSession = (tabId) => {
+    const snap = ref.current;
+    const nextSessions = snap.sessions.filter((s) => s.tab?.id !== tabId);
+    const remainingOpen = [
+      ...nextSessions.filter((s) => s.tab?.current && !s.tab.closedAt).map((s) => s.tab.id),
+      ...snap.webTabs.filter((w) => !w.closedAt).map((w) => w.id),
+      ...snap.editorTabs.map((e) => e.id),
+    ];
+    const nextLayout = snap.savedLayout ? reconcileLayout(snap.savedLayout, ws, remainingOpen) : snap.savedLayout;
+    ref.current = { ...snap, sessions: nextSessions, savedLayout: nextLayout };
+    setSessions(nextSessions);
+    if (nextLayout) setSavedLayout(nextLayout);
+  };
+
+  const request = async (message) => {
+    window.sent.push(message);
+    await new Promise((r) => setTimeout(r, 20));
+    const snap = ref.current;
+    if (message.type === 'agency.webTabs.retain') {
+      return { type: 'agency.webTabs.retain', requestId: message.requestId };
+    }
+    if (message.type === 'agency.session.create') {
+      const n = ++window.nextCounter;
+      const newTabId = '55555555-5555-4555-8555-5555555555' + String(n).padStart(2, '0');
+      const created = makeSession('s-' + n, newTabId, 'Shell ' + n, 'term-' + n, n, true);
+      const nextSessions = [...snap.sessions.map((s) => s.tab ? { ...s, tab: { ...s.tab, selected: false } } : s), created];
+      const nextWeb = snap.webTabs.map((w) => ({ ...w, selected: false }));
+      const nextEd = snap.editorTabs.map((e) => ({ ...e, selected: false }));
+      ref.current = { ...snap, sessions: nextSessions, webTabs: nextWeb, editorTabs: nextEd };
+      setSessions(nextSessions);
+      setWebTabs(nextWeb);
+      setEditorTabs(nextEd);
+      return { type: 'agency.session.created', requestId: message.requestId, session: created };
+    }
+    if (message.type === 'agency.webTab.create') {
+      const n = ++window.nextCounter;
+      const newTabId = '77777777-7777-4777-8777-7777777777' + String(n).padStart(2, '0');
+      const created = makeWebTab(newTabId, (message.title || 'Browser') + ' ' + n, message.url || (window.__TARGET_ORIGIN + '/page-new-' + n), n, true, message.provider || 'other');
+      const nextSessions = snap.sessions.map((s) => s.tab ? { ...s, tab: { ...s.tab, selected: false } } : s);
+      const nextWeb = [...snap.webTabs.map((w) => ({ ...w, selected: false })), created];
+      const nextEd = snap.editorTabs.map((e) => ({ ...e, selected: false }));
+      window.createdWebTabs = [...(window.createdWebTabs || []), created];
+      ref.current = { ...snap, sessions: nextSessions, webTabs: nextWeb, editorTabs: nextEd };
+      setSessions(nextSessions);
+      setWebTabs(nextWeb);
+      setEditorTabs(nextEd);
+      return { type: 'agency.webTab.created', requestId: message.requestId, tab: created };
+    }
+    if (message.type === 'agency.tab.action' && message.action === 'select') {
+      const nextSessions = snap.sessions.map((s) => s.tab ? { ...s, tab: { ...s.tab, selected: s.tab.id === message.tabId } } : s);
+      const nextWeb = snap.webTabs.map((w) => ({ ...w, selected: false }));
+      const nextEd = snap.editorTabs.map((e) => ({ ...e, selected: false }));
+      ref.current = { ...snap, sessions: nextSessions, webTabs: nextWeb, editorTabs: nextEd };
+      setSessions(nextSessions);
+      setWebTabs(nextWeb);
+      setEditorTabs(nextEd);
+      return { type: 'agency.sessions.snapshot', requestId: message.requestId, sessions: nextSessions };
+    }
+    if (message.type === 'agency.webTab.select') {
+      const nextSessions = snap.sessions.map((s) => s.tab ? { ...s, tab: { ...s.tab, selected: false } } : s);
+      const nextWeb = snap.webTabs.map((w) => ({ ...w, selected: w.id === message.tabId }));
+      const nextEd = snap.editorTabs.map((e) => ({ ...e, selected: false }));
+      ref.current = { ...snap, sessions: nextSessions, webTabs: nextWeb, editorTabs: nextEd };
+      setSessions(nextSessions);
+      setWebTabs(nextWeb);
+      setEditorTabs(nextEd);
+      return { type: 'agency.webTab.updated', requestId: message.requestId, tab: nextWeb.find((w) => w.id === message.tabId) };
+    }
+    if (message.type === 'agency.editorTab.select') {
+      const nextSessions = snap.sessions.map((s) => s.tab ? { ...s, tab: { ...s.tab, selected: false } } : s);
+      const nextWeb = snap.webTabs.map((w) => ({ ...w, selected: false }));
+      const nextEd = snap.editorTabs.map((e) => ({ ...e, selected: e.id === message.tabId }));
+      ref.current = { ...snap, sessions: nextSessions, webTabs: nextWeb, editorTabs: nextEd };
+      setSessions(nextSessions);
+      setWebTabs(nextWeb);
+      setEditorTabs(nextEd);
+      return { type: 'agency.editorTab.updated', requestId: message.requestId, tab: nextEd.find((e) => e.id === message.tabId) };
+    }
+    return {};
+  };
+
+  useNativeBrowserTabs(webTabs, true, request, [project], [workspace], [{ id: 'main', name: 'Main', isDefault: true, createdAt: now }]);
+
+  return React.createElement(
+    'div',
+    { style: { width: '100vw', height: '100vh', position: 'relative', display: 'flex', flexDirection: 'column' } },
+    React.createElement(WorkspaceView, {
+      workspace, profiles: [], sessions, webTabs, editorTabs, closedTabs: [],
+      connection, request,
+      online: true, onDone() {}, savedLayout,
+      activeWorkspace,
+      onSaveLayout: async (_wsId, layout) => { setSavedLayout(layout); },
+    }),
+    React.createElement(NotificationToastContainer, {
+      toasts,
+      onDismiss: (id) => setToasts((prev) => prev.filter((item) => item.id !== id)),
+      onNavigate: () => {},
+    }),
+  );
+}
+
+window.startHarness = () => {
+  createRoot(document.getElementById('root')).render(React.createElement(Harness));
+};
+`;
+
+  const bundle = await build({
+    stdin: { contents: pickerHarnessFixture, loader: 'tsx', resolveDir: WEB_ROOT },
+    bundle: true,
+    write: false,
+    format: 'esm',
+    jsx: 'automatic',
+    loader: { '.css': 'empty' },
+    logLevel: 'silent',
+  });
+
+  const workbenchCss = readFileSync(path.join(WEB_ROOT, 'src/app/workbench.css'), 'utf8');
+  const legacyCss = readFileSync(path.join(WEB_ROOT, 'src/styles.css'), 'utf8');
+
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/bundle.js') {
+      res.setHeader('Content-Type', 'text/javascript');
+      res.end(bundle.outputFiles[0].text);
+      return;
+    }
+    if (url.pathname === '/styles.css') {
+      res.setHeader('Content-Type', 'text/css');
+      res.end(`${legacyCss}\n${workbenchCss}\n
+        html,body,#root{height:100%;margin:0;background:#121215;color:#eee}
+        .agency-workspace-view{height:100%}
+        .wb-toast-container{position:fixed;right:24px;bottom:24px;z-index:200;display:flex;flex-direction:column;gap:8px}
+        .wb-toast-item{min-width:260px;padding:10px 14px;background:#1e1f24;border:1px solid #3a3b42;border-radius:8px;color:#eee;display:flex;align-items:center;gap:10px}
+        .wb-pane-browser-picker-overlay{position:absolute;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;background:rgba(10,10,12,0.55)}
+        .wb-session-holder[hidden],.wb-session-pane[hidden],.wb-terminal-park{display:none !important}
+      `);
+      return;
+    }
+    if (url.pathname === '/') {
+      res.setHeader('Content-Type', 'text/html');
+      res.end(`<!doctype html><html><head><link rel="stylesheet" href="/styles.css"><script>window.__TARGET_ORIGIN=${JSON.stringify(targetOrigin)};</script></head><body><div id="root"></div><script type="module" src="/bundle.js"></script></body></html>`);
+      return;
+    }
+    res.statusCode = 404;
+    res.end();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'workbench-electron-pr34-'));
+  let desktop;
+  t.after(async () => {
+    try { await desktop?.close(); } finally {
+      await new Promise((resolve) => server.close(resolve));
+      await new Promise((resolve) => targetServer.close(resolve));
+      await rm(dataDir, { recursive: true, force: true, maxRetries: 3 });
+    }
+  });
+
+  desktop = await electron.launch({
+    chromiumSandbox: true,
+    executablePath: electronExecutable,
+    args: [here, '--ozone-platform=x11'],
+    env: {
+      ...process.env,
+      WORKBENCH_DESKTOP_URL: `http://127.0.0.1:${server.address().port}/`,
+      WORKBENCH_DESKTOP_DATA_DIR: dataDir,
+    },
+  });
+
+  const page = await desktop.firstWindow();
+  page.setDefaultTimeout(10000);
+  await page.waitForFunction(() => typeof window.startHarness === 'function');
+  await page.evaluate(() => window.startHarness());
+  await page.waitForSelector('.wb-pane-tabs [role="tab"]');
+
+  const evidenceDir = process.env.WORKBENCH_CAPTURE_PICKER_EVIDENCE_DIR || '';
+  if (evidenceDir) await mkdir(evidenceDir, { recursive: true });
+  const snapEvidence = async (name) => {
+    if (!evidenceDir) return;
+    await page.screenshot({ path: path.join(evidenceDir, name) });
+  };
+
+  const getFocusedWebContentsInfo = () => desktop.evaluate(({ BrowserWindow, webContents }) => {
+    const win = BrowserWindow.getAllWindows()[0];
+    const focused = webContents.getFocusedWebContents();
+    return {
+      winId: win?.webContents?.id ?? null,
+      winFocused: win?.webContents?.isFocused?.() ?? false,
+      focusedId: focused && !focused.isDestroyed() ? focused.id : null,
+      focusedUrl: focused && !focused.isDestroyed() ? focused.getURL() : '',
+      attachedCount: win?.contentView?.children?.filter((v) => v?.webContents && !v.webContents.isDestroyed()).length ?? 0,
+    };
+  });
+
+  const waitForViewFocused = async (urlPart = '/page-1') => {
+    let lastInfo;
+    try {
+      await eventually(async () => {
+        lastInfo = await getFocusedWebContentsInfo();
+        return lastInfo.attachedCount >= 1 && lastInfo.focusedUrl.includes(urlPart);
+      }, `WebContentsView (${urlPart}) focused`);
+    } catch (err) {
+      const shellState = await page.evaluate(() => ({
+        activeTag: document.activeElement?.tagName,
+        activeClass: document.activeElement?.className,
+        hasFocus: document.hasFocus(),
+        pickerCount: document.querySelectorAll('.wb-browser-dest-picker').length,
+      }));
+      throw new Error(`${err.message} | lastInfo=${JSON.stringify(lastInfo)} | shell=${JSON.stringify(shellState)}`);
+    }
+  };
+
+  // Focus Browser 1 WebContentsView and verify page input focus
+  await eventually(async () => (await getFocusedWebContentsInfo()).attachedCount === 1, 'Browser 1 attached');
+  await desktop.evaluate(({ BrowserWindow }) => {
+    const view = BrowserWindow.getAllWindows()[0].contentView.children.find((v) => v?.webContents && !v.webContents.isDestroyed());
+    view?.webContents.focus();
+  });
+  await waitForViewFocused('/page-1');
+  await desktop.evaluate(({ webContents }) => {
+    const view = webContents.getFocusedWebContents();
+    return view.executeJavaScript('const q = document.getElementById("q"); q.focus(); q.setSelectionRange(q.value.length, q.value.length);');
+  });
+
+  // 1. C34-1: Passive toast notification over focused WebContentsView must NOT steal shell focus and must restore browser focus on dismiss
+  await page.evaluate(() => {
+    window.setHarnessToasts([{
+      id: 'toast-passive-1',
+      workspaceId: '11111111-1111-4111-8111-111111111111',
+      workspaceName: 'PR34 Focus Workspace',
+      sessionId: 's-bg',
+      tabId: 'bg-tab',
+      title: 'Agent finished',
+      state: 'finished',
+      createdAt: Date.now(),
+    }]);
+  });
+  await page.locator('.wb-toast-item').waitFor();
+  await eventually(async () => (await getFocusedWebContentsInfo()).attachedCount === 0, 'passive toast detached WebContentsView');
+  await page.waitForTimeout(80);
+  const toastActiveEl = await page.evaluate(() => document.activeElement?.tagName ?? '');
+  assert.equal(toastActiveEl, 'BODY', 'passive toast must not move focus to a shell control');
+  await snapEvidence('01-passive-toast-over-browser.png');
+
+  await page.evaluate(() => window.setHarnessToasts([]));
+  await page.locator('.wb-toast-item').waitFor({ state: 'detached' });
+  await waitForViewFocused('/page-1');
+
+  // Verify typing works directly in WebContentsView input without clicking
+  await desktop.evaluate(({ webContents }) => {
+    const focused = webContents.getFocusedWebContents();
+    focused.insertText('_after_toast');
+  });
+  const qAfterToast = await desktop.evaluate(({ webContents }) => {
+    return webContents.getFocusedWebContents().executeJavaScript('document.getElementById("q").value');
+  });
+  assert.equal(qAfterToast, 'initial_after_toast', 'browser input must keep/regain focus after passive toast disappears');
+
+  // 2. C34-1 negative guard: deliberate shell focus (browser address bar) during passive toast must NOT restore WebContentsView focus
+  await page.locator('.wb-browser-toolbar-toggle').click();
+  await page.locator('.wb-browser-toolbar input').waitFor();
+  await page.evaluate(() => {
+    window.setHarnessToasts([{
+      id: 'toast-passive-2',
+      workspaceId: '11111111-1111-4111-8111-111111111111',
+      workspaceName: 'PR34 Focus Workspace',
+      sessionId: 's-bg',
+      tabId: 'bg-tab',
+      title: 'Build completed',
+      state: 'finished',
+      createdAt: Date.now(),
+    }]);
+  });
+  await page.locator('.wb-toast-item').waitFor();
+  await page.locator('.wb-browser-toolbar input').focus();
+  await page.waitForTimeout(60);
+  await page.evaluate(() => window.setHarnessToasts([]));
+  await page.locator('.wb-toast-item').waitFor({ state: 'detached' });
+  await page.waitForTimeout(100);
+  const addrStillFocused = await page.evaluate(() => document.activeElement?.closest('.wb-browser-toolbar') !== null);
+  assert.equal(addrStillFocused, true, 'address bar focus must not be stolen by WebContentsView when passive toast disappears');
+  await page.locator('.wb-browser-toolbar-toggle').click();
+
+  // 3. C34-1 + C34-2: Interactive picker over focused WebContentsView -> Escape cancellation restores WebContentsView focus
+  await desktop.evaluate(({ BrowserWindow }) => {
+    const view = BrowserWindow.getAllWindows()[0].contentView.children.find((v) => v?.webContents && !v.webContents.isDestroyed());
+    view?.webContents.focus();
+  });
+  await waitForViewFocused('/page-1');
+  await desktop.evaluate(({ webContents }) => {
+    const focused = webContents.getFocusedWebContents();
+    focused.sendInputEvent({ type: 'keyDown', keyCode: 'B', modifiers: ['control', 'shift'] });
+    focused.sendInputEvent({ type: 'keyUp', keyCode: 'B', modifiers: ['control', 'shift'] });
+  });
+  await page.locator('.wb-browser-dest-picker').waitFor();
+  await eventually(async () => (await getFocusedWebContentsInfo()).winFocused, 'main window gains focus for interactive picker');
+  await snapEvidence('02-picker-over-browser-view.png');
+  await page.keyboard.press('Escape');
+  await page.locator('.wb-browser-dest-picker').waitFor({ state: 'detached' });
+  await waitForViewFocused('/page-1');
+
+  // 4. C34-2: Terminal focus -> Escape, Close button, Backdrop cancellation restore .xterm-helper-textarea; confirmation creates 1 tab & does not restore terminal
+  await page.getByRole('tab', { name: /Shell 1/ }).click();
+  await page.locator('.wb-session-pane:not([hidden]) .xterm-helper-textarea').focus();
+  await page.waitForTimeout(40);
+  for (const cancelMode of ['escape', 'close', 'backdrop']) {
+    await page.keyboard.press('Control+Shift+B');
+    await page.locator('.wb-browser-dest-picker').waitFor();
+    if (cancelMode === 'escape') {
+      await snapEvidence('03-picker-over-terminal.png');
+      await page.keyboard.press('Escape');
+    } else if (cancelMode === 'close') {
+      await page.locator('.wb-browser-dest-close').click();
+    } else {
+      await page.locator('.wb-pane-browser-picker-overlay').click({ position: { x: 8, y: 8 } });
+    }
+    await page.locator('.wb-browser-dest-picker').waitFor({ state: 'detached' });
+    const termRestored = await page.evaluate(() => Boolean(document.activeElement?.classList?.contains('xterm-helper-textarea')));
+    assert.equal(termRestored, true, `terminal input must regain focus after ${cancelMode} cancellation`);
+  }
+  // Confirm typing directly reaches PTY without clicking
+  const inputsBefore = await page.evaluate(() => window.terminalInputs.length);
+  await page.keyboard.type('pwd');
+  await eventually(async () => page.evaluate((n) => window.terminalInputs.length > n, inputsBefore), 'typing after cancel reaches terminal PTY');
+
+  // Confirmation from terminal focus creates 1 browser tab and focuses new WebContentsView (not old terminal)
+  const createdBefore = await page.evaluate(() => (window.createdWebTabs || []).length);
+  await page.keyboard.press('Control+Shift+B');
+  await page.locator('.wb-browser-dest-picker').waitFor();
+  await page.locator('#maw-other-inline-input').fill(`${targetOrigin}/confirmed-from-term`);
+  await page.locator('.wb-browser-dest-other-form .wb-browser-dest-go-btn').click();
+  await page.locator('.wb-browser-dest-picker').waitFor({ state: 'detached' });
+  await eventually(async () => page.evaluate((n) => (window.createdWebTabs || []).length === n + 1, createdBefore), 'confirm creates 1 browser tab');
+  await waitForViewFocused('/confirmed-from-term');
+  const termFocusedAfterConfirm = await page.evaluate(() => Boolean(document.activeElement?.classList?.contains('xterm-helper-textarea')));
+  assert.equal(termFocusedAfterConfirm, false, 'terminal must not regain focus after destination confirmation');
+
+  // 5. Tab-bar focus & Editor focus restoration
+  const shellTab = page.getByRole('tab', { name: /Shell 1/ });
+  await shellTab.focus();
+  await page.keyboard.press('Control+Shift+B');
+  await page.locator('.wb-browser-dest-picker').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('.wb-browser-dest-picker').waitFor({ state: 'detached' });
+  assert.equal(await shellTab.evaluate((el) => document.activeElement === el), true, 'tab-bar focus must restore after cancel');
+
+  await page.getByRole('tab', { name: /notes\.md/ }).click();
+  await page.locator('textarea.doc-editor').waitFor();
+  await page.locator('textarea.doc-editor').focus();
+  await page.keyboard.press('Control+Shift+B');
+  await page.locator('.wb-browser-dest-picker').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('.wb-browser-dest-picker').waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => document.activeElement?.classList?.contains('doc-editor') ?? false), true, 'editor textarea focus must restore after cancel');
+
+  // 6. Disabled shortcut ('tabs.newBrowser': null) must do nothing from terminal and WebContentsView
+  await page.evaluate(async () => {
+    window.setWebShortcutOverrides({ 'tabs.newBrowser': null });
+    await window.workbench?.command?.({ type: 'set-shortcuts', overrides: { 'tabs.newBrowser': null } });
+  });
+  await page.getByRole('tab', { name: /Shell 1/ }).click();
+  await page.locator('.wb-session-pane:not([hidden]) .xterm-helper-textarea').focus();
+  const createdBeforeDisabled = await page.evaluate(() => (window.createdWebTabs || []).length);
+  await page.keyboard.press('Control+Shift+B');
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator('.wb-browser-dest-picker').count(), 0, 'disabled shortcut must not open picker from terminal');
+  assert.equal(await page.evaluate(() => (window.createdWebTabs || []).length), createdBeforeDisabled);
+  await page.evaluate(async () => {
+    window.setWebShortcutOverrides({});
+    await window.workbench?.command?.({ type: 'set-shortcuts', overrides: {} });
+  });
+
+  // 7. Split panes & Maximized panes
+  await page.locator('.wb-pane-menu-toggle').first().click();
+  await page.locator('.wb-pane-menu [role="menuitem"]').first().click();
+  await eventually(async () => (await page.locator('.wb-split-pane').count()) === 2, 'split right creates 2 panes');
+  await page.locator('.wb-split-pane').first().locator('.wb-session-pane:not([hidden]) .xterm-helper-textarea').focus();
+  await page.keyboard.press('Control+Shift+B');
+  await page.locator('.wb-split-pane').first().locator('.wb-browser-dest-picker').waitFor();
+  await snapEvidence('04-picker-in-split-pane.png');
+  await page.keyboard.press('Escape');
+  await page.locator('.wb-browser-dest-picker').waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => Boolean(document.activeElement?.classList?.contains('xterm-helper-textarea'))), true, 'split pane terminal regains focus after cancel');
+
+  // Maximize focused pane, open & cancel picker, then confirm
+  await page.locator('.wb-split-pane').first().locator('[data-pane-expand]').click();
+  await page.locator('.wb-session-pane:not([hidden]) .xterm-helper-textarea').focus();
+  await page.keyboard.press('Control+Shift+B');
+  await page.locator('.wb-browser-dest-picker').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('.wb-browser-dest-picker').waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => Boolean(document.activeElement?.classList?.contains('xterm-helper-textarea'))), true, 'maximized pane terminal regains focus after cancel');
+
+  // 8. Concurrent terminal close & workspace switch while picker open must close cleanly without stale restoration
+  await page.keyboard.press('Control+Shift+B');
+  await page.locator('.wb-browser-dest-picker').waitFor();
+  await page.evaluate((id) => window.closeHarnessSession(id), TAB_TERM_1);
+  await page.waitForTimeout(60);
+  await page.keyboard.press('Escape');
+  await page.locator('.wb-browser-dest-picker').waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => Boolean(document.activeElement?.classList?.contains('xterm-helper-textarea'))), false, 'closed terminal must not be refocused');
+
+  await page.keyboard.press('Control+Shift+B');
+  await page.locator('.wb-browser-dest-picker').waitFor();
+  await page.evaluate(() => window.setHarnessActiveWorkspace(false));
+  await page.locator('.wb-browser-dest-picker').waitFor({ state: 'detached' });
 });

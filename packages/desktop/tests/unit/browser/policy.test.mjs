@@ -177,6 +177,11 @@ test('multi-view layout validation enforces maximum 4 views and non-overlapping 
   };
   assert.equal(validCommand(reject5Pane), false);
 
+  // Optional overlayInteraction / shellFocused flags on multi-view layout
+  assert.equal(validCommand({ ...valid2Pane, interactiveOverlay: false, shellFocused: true }), true);
+  assert.equal(validCommand({ ...valid2Pane, interactiveOverlay: 'yes' }), false);
+  assert.equal(validCommand({ ...valid2Pane, shellFocused: 1 }), false);
+
   // Reject overlapping rectangles
   const overlapping = {
     type: 'layout',
