@@ -1,0 +1,29 @@
+#!/bin/sh
+# Resolve Node runtime for Anvilary Workbench systemd services and CLI helpers.
+# Prefers the bundled ABI-matched Node runtime inside the active release when
+# present, and falls back to saved node_path (for source or older rollback releases).
+set -eu
+
+state_dir="${WORKBENCH_STATE_DIR:-${MAW_STATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/workbench}}"
+current_node="$state_dir/current/runtime/node/bin/node"
+if [ -x "$current_node" ]; then
+  exec "$current_node" "$@"
+fi
+
+if [ -f "$state_dir/node_path" ]; then
+  saved_node=$(head -n 1 "$state_dir/node_path" 2>/dev/null | tr -d '[:space:]')
+  if [ -n "$saved_node" ] && [ -x "$saved_node" ]; then
+    case "$saved_node" in
+      */node-exec) ;;
+      *) exec "$saved_node" "$@" ;;
+    esac
+  fi
+fi
+
+sys_node=$(command -v node 2>/dev/null || true)
+if [ -n "$sys_node" ] && [ -x "$sys_node" ]; then
+  exec "$sys_node" "$@"
+fi
+
+printf '%s\n' "Workbench Node runtime not found for $state_dir/current." >&2
+exit 1

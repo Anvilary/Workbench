@@ -40,9 +40,16 @@ wb_resolve_node() {
 
   _candidates=""
 
+  if [ -n "${state_dir:-}" ] && [ -x "$state_dir/current/runtime/node/bin/node" ]; then
+    _candidates="$_candidates $state_dir/current/runtime/node/bin/node"
+  fi
+
   if [ -n "${state_dir:-}" ] && [ -f "$state_dir/node_path" ]; then
     _saved=$(cat "$state_dir/node_path" 2>/dev/null | tr -d '[:space:]')
-    [ -n "$_saved" ] && [ -x "$_saved" ] && _candidates="$_candidates $_saved"
+    case "$_saved" in
+      */node-exec) ;;
+      *) [ -n "$_saved" ] && [ -x "$_saved" ] && _candidates="$_candidates $_saved" ;;
+    esac
   fi
 
   [ -n "${NVM_BIN:-}" ] && [ -x "$NVM_BIN/node" ] && _candidates="$_candidates $NVM_BIN/node"
@@ -174,7 +181,10 @@ wb_init_paths() {
     fi
     export WORKBENCH_NODE_BIN="$node_bin"
     if [ -d "$state_dir" ] && [ -w "$state_dir" ]; then
-      printf '%s\n' "$node_bin" > "$state_dir/node_path" 2>/dev/null || true
+      case "$node_bin" in
+        "$releases_dir"/*/runtime/node/bin/node|*/node-exec) ;;
+        *) printf '%s\n' "$node_bin" > "$state_dir/node_path" 2>/dev/null || true ;;
+      esac
     fi
   fi
 }
@@ -245,10 +255,21 @@ wb_valid_release_name() {
   printf '%s' "$1" | grep -Eq '^[0-9]{14}-[0-9a-f]{4,40}(-[0-9]+)?$'
 }
 
+# Helper selecting an available node executable for a given release directory.
+wb_release_node() {
+  if [ -x "${1:-}/runtime/node/bin/node" ]; then
+    printf '%s' "$1/runtime/node/bin/node"
+  else
+    printf '%s' "${node_bin:-}"
+  fi
+}
+
 # wb_release_id DIR -> prints releaseId from DIR/.workbench-release-meta.json (empty on any problem).
 wb_release_id() {
   [ -f "$1/.workbench-release-meta.json" ] || return 0
-  "$node_bin" -e '
+  _rn=$(wb_release_node "$1")
+  [ -n "$_rn" ] && [ -x "$_rn" ] || return 0
+  "$_rn" -e '
     try { const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
           if (typeof m.releaseId === "string") process.stdout.write(m.releaseId); } catch {}
   ' "$1/.workbench-release-meta.json" 2>/dev/null || true
@@ -256,17 +277,30 @@ wb_release_id() {
 
 wb_release_commit() {
   [ -f "$1/.workbench-release-meta.json" ] || return 0
-  "$node_bin" -e '
+  _rn=$(wb_release_node "$1")
+  [ -n "$_rn" ] && [ -x "$_rn" ] || return 0
+  "$_rn" -e '
     try { const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
           if (typeof m.commit === "string") process.stdout.write(m.commit); } catch {}
+  ' "$1/.workbench-release-meta.json" 2>/dev/null || true
+}
+
+wb_release_format() {
+  [ -f "$1/.workbench-release-meta.json" ] || return 0
+  _rn=$(wb_release_node "$1")
+  [ -n "$_rn" ] && [ -x "$_rn" ] || return 0
+  "$_rn" -e '
+    try { const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+          if (typeof m.format === "string") process.stdout.write(m.format); } catch {}
   ' "$1/.workbench-release-meta.json" 2>/dev/null || true
 }
 
 # Checks if release declares supervisor in metadata or schema >= 2
 wb_release_is_nextgen() {
   [ -f "$1/.workbench-release-meta.json" ] || return 1
-  [ -n "$node_bin" ] || return 1
-  "$node_bin" -e '
+  _rn=$(wb_release_node "$1")
+  [ -n "$_rn" ] && [ -x "$_rn" ] || return 1
+  "$_rn" -e '
     try {
       const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
       process.exit((m.supervisor === true || Number(m.schema) >= 2) ? 0 : 1);
@@ -276,8 +310,8 @@ wb_release_is_nextgen() {
 
 # A usable release: a real (non-symlink) directory directly inside releases_dir, named like a release,
 # finished (no candidate marker), whose metadata names itself, with the service entry points present.
-# Next-generation releases require the server bundle and standalone supervisor.
-# Historical legacy releases (which predate the supervisor contract) remain valid rollback targets.
+# Binary payload releases contain prebuilt server/web/desktop bundles, node-pty, and bundled Node runtime.
+# Source releases retain server TypeScript entry points and tsx loader alongside next-gen dist bundles.
 wb_valid_release() {
   _d="$1"
   [ -n "$_d" ] && [ -d "$_d" ] && [ ! -L "$_d" ] || return 1
@@ -288,6 +322,15 @@ wb_valid_release() {
   wb_valid_release_name "$_name" || return 1
   [ ! -e "$_dp/.workbench-candidate" ] || return 1
   [ "$(wb_release_id "$_dp")" = "$_name" ] || return 1
+  if [ "$(wb_release_format "$_dp")" = "binary" ]; then
+    [ -x "$_dp/runtime/node/bin/node" ] || return 1
+    [ -f "$_dp/packages/server/dist/index.mjs" ] || return 1
+    [ -f "$_dp/packages/server/dist/ptyd.mjs" ] || return 1
+    [ -f "$_dp/packages/server/dist/terminal-state.mjs" ] || return 1
+    [ -d "$_dp/packages/server/node_modules/node-pty" ] || return 1
+    [ -f "$_dp/packages/web/dist/index.html" ] || return 1
+    return 0
+  fi
   [ -f "$_dp/packages/server/src/index.ts" ] && [ -f "$_dp/packages/server/src/workbench-host.ts" ] || return 1
   [ -e "$_dp/packages/server/node_modules/tsx/dist/loader.mjs" ] || return 1
   if wb_release_is_nextgen "$_dp"; then
@@ -591,6 +634,7 @@ wb_ui_print_help() {
   else
     wb_ui_row "scripts/workbench/install.sh --service" "Install CLI, initial release, and systemd user units"
     wb_ui_row "scripts/workbench/install.sh --desktop" "Build and install Electron runtime .deb (uses sudo)"
+    wb_ui_row "$_cli uninstall [--yes] [--purge-releases]" "Remove services and launchers while preserving user data"
     wb_ui_row "$_cli migrate <command>" "Plan, apply, verify, or roll back legacy migration"
   fi
 
@@ -606,6 +650,7 @@ wb_ui_print_help() {
     wb_ui_row "make logs" "Show recent backend systemd journal output"
     wb_ui_row "make logs-follow" "Follow backend systemd journal output"
   else
+    wb_ui_row "$_cli version | --version" "Show installed application, release, and runtime versions"
     wb_ui_row "$_cli start [--force]" "Start service or verify authenticated readiness"
     wb_ui_row "$_cli stop" "Stop Workbench backend service safely"
     wb_ui_row "$_cli restart [--force]" "Activate staged release with rollback protection"

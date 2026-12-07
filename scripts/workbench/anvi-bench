@@ -98,6 +98,95 @@ run_activation() {   # extra helper args...
 
 command_name=${1:-help}
 case "$command_name" in
+  version|--version|-V)
+    [ "$#" -eq 1 ] || { usage >&2; exit 2; }
+    _active_rel=$(wb_pointer current)
+    [ -n "$_active_rel" ] || _active_rel=$(wb_pointer healthy)
+    [ -n "$_active_rel" ] || _active_rel=$(wb_pointer_raw current)
+    if [ -n "$_active_rel" ] && [ -f "$_active_rel/package.json" ] && [ -n "$node_bin" ] && [ -x "$node_bin" ]; then
+      "$node_bin" -e '
+        const fs = require("fs");
+        const path = require("path");
+        const rel = process.argv[1];
+        const pkg = JSON.parse(fs.readFileSync(path.join(rel, "package.json"), "utf8"));
+        let meta = {};
+        try { meta = JSON.parse(fs.readFileSync(path.join(rel, ".workbench-release-meta.json"), "utf8")); } catch {}
+        let electronVer = "";
+        try {
+          electronVer = JSON.parse(fs.readFileSync(path.join(rel, "packages/desktop/package.json"), "utf8")).devDependencies?.electron || "";
+        } catch {}
+        const info = [
+          `Anvilary Workbench v${pkg.version}`,
+          `release=${meta.releaseId || path.basename(rel)}`,
+          meta.commit ? `commit=${meta.commit.slice(0, 12)}` : "",
+          meta.format ? `format=${meta.format}` : "format=source",
+          electronVer ? `electron=${electronVer}` : "",
+        ].filter(Boolean);
+        console.log(info.join(" "));
+      ' "$_active_rel"
+      exit 0
+    fi
+    wb_ui_msg_err ERROR "No active Workbench release found in $state_dir."
+    exit 1
+    ;;
+  uninstall)
+    shift
+    _uninstall_yes=false
+    _purge_releases=false
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --yes|-y) _uninstall_yes=true; shift ;;
+        --purge-releases) _purge_releases=true; shift ;;
+        *) usage >&2; exit 2 ;;
+      esac
+    done
+    wb_ui_heading "Workbench | Uninstall"
+    _live_terms=$("$node_bin" "$control_script" status 2>/dev/null | sed -n 's/^Terminals: //p' | head -n 1 || true)
+    if [ -n "$_live_terms" ]; then
+      wb_ui_msg_err WARNING "Live terminal status: $_live_terms. Stopping workbench-ptyd.service terminates active terminal processes."
+    else
+      wb_ui_msg_err WARNING "Uninstalling stops $unit and $ptyd_unit. User workspaces, ~/.config/workbench, browser profiles, and coding CLI credentials are preserved."
+    fi
+    if [ "$_uninstall_yes" != true ]; then
+      if [ -t 0 ]; then
+        printf '%s' 'Proceed with uninstalling Workbench user services and launcher helpers? [y/N] '
+        read -r _ans || _ans="n"
+        case "$_ans" in [yY]|[yY][eE][sS]) ;; *) wb_ui_msg INFO 'Uninstall cancelled.'; exit 1 ;; esac
+      else
+        wb_ui_msg_err ERROR "Refusing non-interactive uninstall without --yes."
+        exit 1
+      fi
+    fi
+    if command -v systemctl >/dev/null 2>&1; then
+      wb_sctl disable --now "$unit" "$ptyd_unit" >/dev/null 2>&1 || true
+    fi
+    _unit_dir="${WORKBENCH_SYSTEMD_USER_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user}"
+    rm -f -- "$_unit_dir/$unit" "$_unit_dir/$ptyd_unit"
+    if command -v systemctl >/dev/null 2>&1; then
+      wb_sctl daemon-reload >/dev/null 2>&1 || true
+    fi
+    _bin_dir="${WORKBENCH_BIN_DIR:-$HOME/.local/bin}"
+    rm -f -- "$_bin_dir/anvi-bench" "$_bin_dir/workbench"
+    _data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+    rm -f -- "$_data_home/applications/workbench.desktop"
+    for _s in 16 24 32 48 64 96 128 192 256 512; do
+      rm -f -- "$_data_home/icons/hicolor/${_s}x${_s}/apps/workbench.png"
+    done
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+      gtk-update-icon-cache -q -f -t "$_data_home/icons/hicolor" 2>/dev/null || true
+    fi
+    if command -v update-desktop-database >/dev/null 2>&1; then
+      update-desktop-database "$_data_home/applications" 2>/dev/null || true
+    fi
+    rm -rf -- "$lib_dir"
+    if [ "$_purge_releases" = true ]; then
+      rm -rf -- "$releases_dir" "$state_dir/current" "$state_dir/staged" "$state_dir/healthy" "$state_dir/previous" \
+        "$state_dir/channel" "$state_dir/source_path" "$state_dir/node_path" "$state_dir/headless"
+    fi
+    wb_ui_msg SUCCESS "Anvilary Workbench removed cleanly. User configuration (${XDG_CONFIG_HOME:-$HOME/.config}/workbench) and browser profiles (${_data_home}/workbench-desktop) were preserved."
+    wb_ui_msg INFO "To remove the optional system Electron runtime package separately: sudo apt-get remove workbench-electron-*"
+    exit 0
+    ;;
   migrate)
     shift
     exec "$node_bin" "$script_dir/migrate-identity.mjs" "$@"
@@ -143,6 +232,18 @@ case "$command_name" in
     [ -n "$previous" ] || { wb_ui_msg_err ERROR 'No verified previous release is available.'; exit 1; }
     wb_ui_heading "Workbench | Rollback"
     wb_ui_msg_err WARNING 'Executable rollback does not guarantee historical-data compatibility; older releases cannot display split session history.'
+    if [ ! -f "$state_dir/headless" ] && [ "${WORKBENCH_HEADLESS:-0}" != "1" ] &&
+       [ -f "${XDG_DATA_HOME:-$HOME/.local/share}/applications/workbench.desktop" ] &&
+       [ -f "$previous/packages/desktop/package.json" ] &&
+       [ -f "$script_dir/desktop-runtime.mjs" ]; then
+      if ! "$node_bin" -e '
+        const { assertRuntime } = await import(process.argv[1]);
+        await assertRuntime(process.argv[2]);
+      ' "file://$script_dir/desktop-runtime.mjs" "$previous" 2>/dev/null; then
+        wb_ui_msg_err ERROR 'Rollback refused: the previous release requires a missing or incompatible Electron runtime. No release pointer was changed.'
+        exit 1
+      fi
+    fi
     if ! "$node_bin" "$control_script" check-data "$previous"; then
       wb_ui_msg_err ERROR 'Rollback refused to protect browser data. No release pointer was changed.'
       exit 1

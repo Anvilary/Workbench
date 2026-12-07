@@ -1,0 +1,487 @@
+#!/bin/sh
+# Anvilary Workbench Canonical Linux Installer (POSIX sh)
+#
+# Quick installation:
+#   curl -fsSL https://anvilary.tools/workbench/install.sh | sh
+#
+# Inspect-before-execution alternative:
+#   curl -fsSLO https://anvilary.tools/workbench/install.sh
+#   less install.sh
+#   sh install.sh
+#
+# Architecture (Alternative A):
+#   1. System Electron runtime (`workbench-electron-<ev>_<arch>.deb`) installed via apt-get
+#      strictly when missing or unverified, owning only `/opt/workbench-electron/<ev>` and AppArmor.
+#   2. Self-contained immutable user-space release payload (`anvilary-workbench-payload-<ver>-linux-<arch>.tar.gz`)
+#      containing prebuilt backend, ptyd supervisor, Web UI, desktop code, production node_modules,
+#      stripped ABI-matched Node binary, and user lifecycle scripts under `~/.local/share/workbench/`.
+#
+# Trust Model:
+#   - Enforces HTTPS (TLS >= 1.2) to GitHub Releases and verified `SHA256SUMS.txt` integrity digests
+#     before invoking `sudo apt-get` or extracting any archive.
+#   - `SHA256SUMS.txt` originates from the same GitHub Release publisher and protects against in-transit
+#     corruption or asset tampering; transport authenticity relies on HTTPS TLS, and CI build provenance
+#     can be inspected via GitHub Release attestations (`gh attestation verify`).
+#   - Entire script body sits inside main() and is invoked at the final line so interrupted
+#     `curl | sh` streams do not execute truncated commands.
+set -eu
+
+main() {
+  GITHUB_REPO="${WORKBENCH_GITHUB_REPO:-Anvilary/Workbench}"
+  GITHUB_API_BASE="${WORKBENCH_GITHUB_API_BASE:-https://api.github.com}"
+  ALLOW_LOCALHOST_HTTP="${WORKBENCH_ALLOW_LOCALHOST_HTTP:-0}"
+  REQUESTED_VERSION="${WORKBENCH_INSTALL_VERSION:-}"
+  NO_START=0
+  DRY_RUN=0
+  HEADLESS="${WORKBENCH_HEADLESS:-0}"
+  FORCE_RESTART=0
+
+  usage() {
+    cat <<'EOF'
+Usage: install.sh [options]
+
+Options:
+  --version <tag>   Install a specific approved release tag (default: latest stable release)
+  --no-start        Stage/configure services and desktop integration without starting or restarting
+  --headless        Skip Electron runtime .deb and desktop integration setup
+  --force           Authorize restart if active coding agents remain inside workbench.service cgroup
+  --dry-run         Detect platform, resolve release metadata, and exit without modifying state
+  -h, --help        Show this help message
+EOF
+  }
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --version)
+        [ "$#" -ge 2 ] && [ -n "$2" ] || { printf '%s\n' 'Error: --version requires a value.' >&2; exit 2; }
+        REQUESTED_VERSION="$2"
+        shift 2
+        ;;
+      --no-start) NO_START=1; shift ;;
+      --headless) HEADLESS=1; shift ;;
+      --force) FORCE_RESTART=1; shift ;;
+      --dry-run) DRY_RUN=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) printf 'Error: unknown option: %s\n' "$1" >&2; usage >&2; exit 2 ;;
+    esac
+  done
+
+  wb_i_log()  { printf '[Anvilary] INFO     %s\n' "$*"; }
+  wb_i_warn() { printf '[Anvilary] WARNING  %s\n' "$*" >&2; }
+  wb_i_die()  { printf '[Anvilary] ERROR    %s\n' "$*" >&2; exit 1; }
+
+  require_cmd() {
+    command -v "$1" >/dev/null 2>&1 || wb_i_die "Required command '$1' was not found on PATH."
+  }
+
+  validate_url() {
+    case "$1" in
+      https://*) return 0 ;;
+      http://127.0.0.1:*|http://localhost:*)
+        [ "$ALLOW_LOCALHOST_HTTP" = "1" ] && return 0
+        wb_i_die "Refusing insecure non-HTTPS URL: $1"
+        ;;
+      *) wb_i_die "Refusing unsupported URL scheme: $1" ;;
+    esac
+  }
+
+  curl_fetch() {
+    validate_url "$1"
+    _proto="=https"
+    [ "$ALLOW_LOCALHOST_HTTP" = "1" ] && _proto="=https,http"
+    if [ -n "${GITHUB_TOKEN:-}" ]; then
+      curl -fsSL --proto "$_proto" --tlsv1.2 --connect-timeout 15 --max-time 600 \
+        --retry 3 --retry-delay 2 \
+        -H "Accept: application/vnd.github+json" \
+        -H "User-Agent: anvilary-workbench-installer/1" \
+        -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+        -o "$2" "$1"
+    else
+      curl -fsSL --proto "$_proto" --tlsv1.2 --connect-timeout 15 --max-time 600 \
+        --retry 3 --retry-delay 2 \
+        -H "Accept: application/vnd.github+json" \
+        -H "User-Agent: anvilary-workbench-installer/1" \
+        -o "$2" "$1"
+    fi
+  }
+
+  # 1. Privilege and environment sanity checks before mutating anything.
+  : "${HOME:?HOME is required}"
+  if [ "$(id -u)" -eq 0 ] && [ "${WORKBENCH_ALLOW_ROOT_INSTALL:-0}" != "1" ]; then
+    wb_i_die 'Do not run install.sh as root or via sudo. Run it as your normal desktop user; sudo will be invoked only if a system Electron runtime .deb must be installed.'
+  fi
+
+  require_cmd curl
+  require_cmd tar
+  require_cmd gzip
+  require_cmd sha256sum
+  require_cmd awk
+  require_cmd grep
+  require_cmd sed
+
+  os_name="${WORKBENCH_OVERRIDE_UNAME_S:-$(uname -s)}"
+  [ "$os_name" = "Linux" ] || wb_i_die "Unsupported operating system '$os_name'. Native desktop packages target Ubuntu/Debian Linux (x86_64)."
+
+  os_release="${WORKBENCH_OS_RELEASE_FILE:-/etc/os-release}"
+  [ -r "$os_release" ] || wb_i_die "Cannot detect Linux distribution ($os_release is missing). Supported target: Ubuntu/Debian Linux."
+
+  distro_id=""; distro_like=""; distro_pretty=""
+  while IFS='=' read -r _k _v; do
+    _v="${_v%\"}"
+    _v="${_v#\"}"
+    case "$_k" in
+      ID) distro_id="$_v" ;;
+      ID_LIKE) distro_like="$_v" ;;
+      PRETTY_NAME) distro_pretty="$_v" ;;
+    esac
+  done < "$os_release"
+
+  supported=0
+  case "$distro_id" in
+    ubuntu|debian|pop|linuxmint|elementary|zorin|neon) supported=1 ;;
+  esac
+  if [ "$supported" -eq 0 ]; then
+    case " $distro_like " in
+      *" ubuntu "*|*" debian "*) supported=1 ;;
+    esac
+  fi
+  [ "$supported" -eq 1 ] || wb_i_die "Unsupported Linux distribution '${distro_pretty:-$distro_id}'. Qualified target: Ubuntu/Debian (.deb)."
+
+  raw_arch="${WORKBENCH_OVERRIDE_UNAME_M:-$(uname -m)}"
+  case "$raw_arch" in
+    x86_64|amd64) ARCH="amd64" ;;
+    aarch64|arm64) ARCH="arm64" ;;
+    *) wb_i_die "Unsupported CPU architecture '$raw_arch'. Qualified target: x86_64 (amd64)." ;;
+  esac
+
+  if [ "$HEADLESS" != "1" ] && [ -z "${WORKBENCH_DEB_EXTRACT_ROOT:-}" ]; then
+    require_cmd dpkg
+    require_cmd apt-get
+  fi
+  if [ "${WORKBENCH_SKIP_SYSTEMD:-0}" != "1" ] && [ "$DRY_RUN" -eq 0 ]; then
+    require_cmd systemctl
+  fi
+
+  wb_i_log "Detected platform: ${distro_pretty:-$distro_id} (${ARCH})"
+
+  state_dir="${WORKBENCH_STATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/workbench}"
+  lib_dir="${WORKBENCH_LIB_DIR:-$HOME/.local/lib/workbench}"
+  bin_dir="${WORKBENCH_BIN_DIR:-$HOME/.local/bin}"
+  unit_dir="${WORKBENCH_SYSTEMD_USER_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user}"
+  unit_name="${WORKBENCH_UNIT:-workbench.service}"
+  ptyd_unit_name="${WORKBENCH_PTYD_UNIT:-workbench-ptyd.service}"
+  runtime_name="${WORKBENCH_RUNTIME_NAME:-workbench}"
+  ptyd_runtime_name="${WORKBENCH_PTYD_RUNTIME_NAME:-workbench-ptyd}"
+
+  # Enforce existing legacy migration boundary before modifying user state.
+  legacy_state="${XDG_DATA_HOME:-$HOME/.local/share}/maw"
+  legacy_unit=false
+  for _legacy in maw.service maw-ptyd.service; do
+    if [ -e "$unit_dir/$_legacy" ] || [ -L "$unit_dir/$_legacy" ]; then
+      [ "$(readlink "$unit_dir/$_legacy" 2>/dev/null || true)" = "/dev/null" ] || legacy_unit=true
+    fi
+  done
+  if [ "$legacy_unit" = "true" ] || { [ -L "$legacy_state/current" ] && [ ! -f "$state_dir/migration/identity-v1.json" ]; }; then
+    wb_i_die 'A legacy maw installation exists. Complete legacy identity migration before running install.sh.'
+  fi
+
+  # 2. Private temporary directory + cleanup trap.
+  old_umask=$(umask)
+  umask 077
+  TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/workbench-install.XXXXXX")
+  chmod 700 "$TMP_DIR"
+  umask "$old_umask"
+
+  cleanup_install() {
+    rm -rf -- "${TMP_DIR:-}" 2>/dev/null || true
+  }
+  on_install_sig() {
+    trap '' HUP INT TERM
+    cleanup_install
+    exit 130
+  }
+  trap 'cleanup_install' EXIT
+  trap 'on_install_sig' HUP INT TERM
+
+  # 3. Resolve approved GitHub Release metadata.
+  if [ -n "$REQUESTED_VERSION" ]; then
+    release_api_url="${GITHUB_API_BASE%/}/repos/${GITHUB_REPO}/releases/tags/${REQUESTED_VERSION}"
+  else
+    release_api_url="${GITHUB_API_BASE%/}/repos/${GITHUB_REPO}/releases/latest"
+  fi
+  wb_i_log "Resolving release metadata from ${release_api_url}..."
+  release_json="$TMP_DIR/release.json"
+  curl_fetch "$release_api_url" "$release_json" || wb_i_die "Failed to fetch release metadata from ${release_api_url}."
+
+  # Extract JSON fields cleanly with awk/sed/python3 (zero Node assumption on fresh system).
+  if command -v python3 >/dev/null 2>&1; then
+    parsed_vars=$(python3 - "$release_json" "$ARCH" <<'PY'
+import json, sys, shlex
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    data = json.load(f)
+arch = sys.argv[2]
+if data.get("draft"):
+    sys.stderr.write("Release is a draft; refusing to install.\n"); sys.exit(1)
+if data.get("prerelease"):
+    sys.stderr.write("Release is a prerelease; refusing stable install.\n"); sys.exit(1)
+tag = data.get("tag_name") or data.get("tag") or ""
+assets = data.get("assets") or []
+def find(pred):
+    for a in assets:
+        n = a.get("name") or a.get("filename") or ""
+        u = a.get("browser_download_url") or a.get("url") or ""
+        if pred(n) and u:
+            return (n, u)
+    return None
+payload = find(lambda n: n.startswith("anvilary-workbench-payload-") and n.endswith(f"-linux-{arch}.tar.gz"))
+deb = find(lambda n: n.startswith("workbench-electron-") and n.endswith(f"_{arch}.deb"))
+sums = find(lambda n: n == "SHA256SUMS.txt")
+latest = find(lambda n: n == "latest-linux.json")
+if not payload:
+    sys.stderr.write(f"Release {tag} is missing payload tarball for arch {arch}.\n"); sys.exit(1)
+if not sums:
+    sys.stderr.write(f"Release {tag} is missing SHA256SUMS.txt.\n"); sys.exit(1)
+print(f"RELEASE_TAG={shlex.quote(tag)}")
+print(f"PAYLOAD_NAME={shlex.quote(payload[0])}")
+print(f"PAYLOAD_URL={shlex.quote(payload[1])}")
+print(f"DEB_NAME={shlex.quote(deb[0] if deb else '')}")
+print(f"DEB_URL={shlex.quote(deb[1] if deb else '')}")
+print(f"SHA_URL={shlex.quote(sums[1])}")
+print(f"LATEST_URL={shlex.quote(latest[1] if latest else '')}")
+PY
+) || exit 1
+    eval "$parsed_vars"
+  else
+    RELEASE_TAG=$(grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"[^"]+"' "$release_json" | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/')
+    PAYLOAD_URL=$(grep -oE "\"browser_download_url\"[[:space:]]*:[[:space:]]*\"[^\"]*anvilary-workbench-payload-[^\"]*-linux-${ARCH}\\.tar\\.gz\"" "$release_json" | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/')
+    DEB_URL=$(grep -oE "\"browser_download_url\"[[:space:]]*:[[:space:]]*\"[^\"]*workbench-electron-[^\"]*_${ARCH}\\.deb\"" "$release_json" | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/' || true)
+    SHA_URL=$(grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*SHA256SUMS\.txt"' "$release_json" | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/')
+    LATEST_URL=$(grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*latest-linux\.json"' "$release_json" | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/' || true)
+    PAYLOAD_NAME=$(basename "${PAYLOAD_URL:-}")
+    DEB_NAME=$(basename "${DEB_URL:-}")
+    [ -n "$PAYLOAD_URL" ] || wb_i_die "Release ${RELEASE_TAG} is missing payload tarball for ${ARCH}."
+    [ -n "$SHA_URL" ] || wb_i_die "Release ${RELEASE_TAG} is missing SHA256SUMS.txt."
+  fi
+
+  validate_url "$PAYLOAD_URL"
+  validate_url "$SHA_URL"
+  [ -z "${DEB_URL:-}" ] || validate_url "$DEB_URL"
+
+  wb_i_log "Selected release: ${RELEASE_TAG} (${PAYLOAD_NAME})"
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    wb_i_log "Dry run complete. Would download, verify SHA-256, and stage:"
+    wb_i_log "  Checksums: ${SHA_URL}"
+    wb_i_log "  Payload:   ${PAYLOAD_URL}"
+    [ -z "${DEB_URL:-}" ] || wb_i_log "  Runtime:   ${DEB_URL} (installed via sudo apt-get if Electron runtime missing)"
+    exit 0
+  fi
+
+  sums_path="$TMP_DIR/SHA256SUMS.txt"
+  payload_path="$TMP_DIR/$PAYLOAD_NAME"
+  wb_i_log "Downloading integrity manifest (SHA256SUMS.txt)..."
+  curl_fetch "$SHA_URL" "$sums_path" || wb_i_die "Failed to download SHA256SUMS.txt."
+
+  lookup_sha() {
+    awk -v target="$1" '{ f=$2; sub(/^\*/, "", f); if (f == target) { print tolower($1); exit } }' "$sums_path"
+  }
+
+  verify_sha256() {
+    _file="$1"; _name="$2"
+    _expected=$(lookup_sha "$_name")
+    printf '%s' "$_expected" | grep -Eq '^[0-9a-f]{64}$' || wb_i_die "SHA256SUMS.txt lacks a valid entry for $_name."
+    _actual=$(sha256sum "$_file" | awk '{print tolower($1)}')
+    [ "$_actual" = "$_expected" ] || wb_i_die "Integrity verification FAILED for $_name (expected $_expected, got $_actual)."
+    wb_i_log "Verified SHA-256 for $_name ($(printf '%.12s' "$_actual")...)"
+  }
+
+  wb_i_log "Downloading ${PAYLOAD_NAME} from GitHub Releases..."
+  curl_fetch "$PAYLOAD_URL" "$payload_path" || wb_i_die "Failed to download ${PAYLOAD_NAME}."
+  verify_sha256 "$payload_path" "$PAYLOAD_NAME"
+
+  # Inspect payload before touching system packages: extract only template + node binary cleanly into temp inspect dir.
+  inspect_dir="$TMP_DIR/inspect"
+  mkdir -p "$inspect_dir"
+  tar --no-same-owner --no-same-permissions -xzf "$payload_path" -C "$inspect_dir" \
+    ./.workbench-release-template.json ./runtime/node/bin/node ./scripts/workbench/binary-stage.mjs ./scripts/workbench/desktop-runtime.mjs ./packages/desktop/package.json ./packages/shared/src/workbench-env.mjs ./scripts/workbench/env.mjs 2>/dev/null || \
+    tar --no-same-owner --no-same-permissions -xzf "$payload_path" -C "$inspect_dir" \
+      .workbench-release-template.json runtime/node/bin/node scripts/workbench/binary-stage.mjs scripts/workbench/desktop-runtime.mjs packages/desktop/package.json packages/shared/src/workbench-env.mjs scripts/workbench/env.mjs || \
+    wb_i_die "Release payload is missing required metadata or staging helpers."
+
+  staged_node="$inspect_dir/runtime/node/bin/node"
+  chmod 755 "$staged_node"
+  "$staged_node" "$inspect_dir/scripts/workbench/binary-stage.mjs" \
+    --tarball "$payload_path" \
+    --sha256 "$(lookup_sha "$PAYLOAD_NAME")" \
+    --check-only >/dev/null || wb_i_die "Release archive preflight validation failed."
+
+  # 4. Verify or install versioned Electron system runtime (.deb) BEFORE staging user payload.
+  if [ "$HEADLESS" != "1" ]; then
+    rm -f "$state_dir/headless" 2>/dev/null || true
+    electron_needed=0
+    if ! "$staged_node" -e '
+      const { assertRuntime } = await import(process.argv[1]);
+      await assertRuntime(process.argv[2]);
+    ' "file://$inspect_dir/scripts/workbench/desktop-runtime.mjs" "$inspect_dir" >/dev/null 2>&1; then
+      electron_needed=1
+    fi
+
+    if [ "$electron_needed" -eq 1 ]; then
+      [ -n "${DEB_URL:-}" ] || wb_i_die "Required Electron runtime is missing on this host and release ${RELEASE_TAG} did not include a .deb package."
+      deb_path="$TMP_DIR/$DEB_NAME"
+      wb_i_log "Downloading versioned Electron runtime (${DEB_NAME})..."
+      curl_fetch "$DEB_URL" "$deb_path" || wb_i_die "Failed to download ${DEB_NAME}."
+      verify_sha256 "$deb_path" "$DEB_NAME"
+
+      if [ -n "${WORKBENCH_DEB_EXTRACT_ROOT:-}" ]; then
+        wb_i_log "Extracting verified .deb into isolated test root: ${WORKBENCH_DEB_EXTRACT_ROOT}"
+        mkdir -p "$WORKBENCH_DEB_EXTRACT_ROOT"
+        dpkg-deb -x "$deb_path" "$WORKBENCH_DEB_EXTRACT_ROOT"
+      elif [ "$(id -u)" -eq 0 ]; then
+        wb_i_log "Installing verified Electron runtime package via apt-get..."
+        DEBIAN_FRONTEND=noninteractive apt-get update -qq || true
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$deb_path"
+      else
+        require_cmd sudo
+        wb_i_log "Installing verified Electron runtime package via sudo apt-get..."
+        if [ -t 0 ]; then
+          sudo apt-get update -qq || true
+          sudo apt-get install -y --no-install-recommends "$deb_path"
+        else
+          sudo -n apt-get install -y --no-install-recommends "$deb_path" || \
+            wb_i_die "Electron runtime installation requires sudo privileges. Re-run interactively or install ${DEB_NAME} with sudo apt-get install."
+        fi
+      fi
+    else
+      wb_i_log "Matching system Electron runtime already verified; keeping existing runtime untouched."
+    fi
+  else
+    install -d -m 700 "$state_dir"
+    printf 'headless\n' > "$state_dir/headless"
+  fi
+
+  # 5. Stage immutable user-space release unprivileged.
+  install -d -m 700 "$state_dir" "$state_dir/releases" "$lib_dir" "${XDG_STATE_HOME:-$HOME/.local/state}/workbench/logs"
+  install -d "$bin_dir"
+
+  target_commit=$("$staged_node" -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).commit)' "$inspect_dir/.workbench-release-template.json")
+  ts=$(date -u +"%Y%m%d%H%M%S")
+  short_commit=$(printf '%.7s' "$target_commit")
+  release_id="${ts}-${short_commit}"
+  [ ! -e "$state_dir/releases/$release_id" ] || release_id="${release_id}-$$"
+  candidate_dir="$state_dir/releases/$release_id"
+
+  was_installed=0
+  if [ -L "$state_dir/current" ] || [ -e "$state_dir/current" ]; then
+    current_target=$(readlink -f "$state_dir/current" 2>/dev/null || true)
+    case "$current_target" in
+      "$(cd "$state_dir/releases" && pwd -P)"/*)
+        was_installed=1
+        ;;
+      *)
+        wb_i_warn "Preserving legacy current ($current_target) as $state_dir/legacy-current."
+        [ ! -e "$state_dir/legacy-current" ] && [ ! -L "$state_dir/legacy-current" ] || \
+          wb_i_die "$state_dir/legacy-current already exists; inspect before reinstalling."
+        mv "$state_dir/current" "$state_dir/legacy-current"
+        ;;
+    esac
+  fi
+
+  wb_i_log "Staging release ${release_id} (${RELEASE_TAG}) into user release store..."
+  headless_arg=""
+  [ "$HEADLESS" = "1" ] && headless_arg="--headless"
+  WORKBENCH_STATE_DIR="$state_dir" "$staged_node" "$inspect_dir/scripts/workbench/binary-stage.mjs" \
+    --tarball "$payload_path" \
+    --release-id "$release_id" \
+    --state-dir "$state_dir" \
+    --ref "$RELEASE_TAG" \
+    --sha256 "$(lookup_sha "$PAYLOAD_NAME")" \
+    ${headless_arg:+"$headless_arg"} >/dev/null
+
+  # Refresh CLI, lifecycle helpers, and node-exec from the verified staged release.
+  wb_scripts="$candidate_dir/scripts/workbench"
+  for _f in lib.sh control.mjs service-readiness.mjs desktop-runtime.mjs desktop-launch.mjs binary-stage.mjs workbench.service; do
+    install -m 644 "$wb_scripts/$_f" "$lib_dir/$_f"
+  done
+  install -m 644 "$candidate_dir/packages/shared/src/workbench-env.mjs" "$lib_dir/env.mjs"
+  for _f in migrate-identity.mjs migrate-config.mjs; do
+    install -m 644 "$wb_scripts/$_f" "$lib_dir/$_f"
+  done
+  install -d -m 755 "$lib_dir/pty-host"
+  install -m 644 "$wb_scripts/pty-host/workbench-ptyd.service" "$lib_dir/workbench-ptyd.service"
+  install -m 644 "$wb_scripts/pty-host/workbench-ptyd.service" "$lib_dir/pty-host/workbench-ptyd.service"
+  for _f in node-exec update.sh restart-helper.sh render-unit.sh render-ptyd-unit.sh activate-guard.sh anvi-bench workbench; do
+    install -m 755 "$wb_scripts/$_f" "$lib_dir/$_f"
+  done
+  for _cli in anvi-bench workbench; do
+    install -m 755 "$wb_scripts/$_cli" "$bin_dir/$_cli"
+  done
+
+  desktop_ev=$("$staged_node" -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).electronVersion)' "$candidate_dir/.workbench-release-meta.json")
+  printf '%s' "$desktop_ev" > "$lib_dir/desktop-runtime-version.tmp" && mv -f "$lib_dir/desktop-runtime-version.tmp" "$lib_dir/desktop-runtime-version"
+  printf '1\n' > "$lib_dir/desktop-launcher-api"
+  printf '2\n' > "$lib_dir/activation-helper-api.tmp" && mv -f "$lib_dir/activation-helper-api.tmp" "$lib_dir/activation-helper-api"
+  printf 'release\n' > "$state_dir/channel"
+
+  # Preserve existing source node_path if transitioning from a source install, so rollback to old source releases works.
+  if [ ! -f "$state_dir/node_path" ] && command -v node >/dev/null 2>&1; then
+    printf '%s\n' "$(command -v node)" > "$state_dir/node_path"
+  fi
+
+  # Set staged or initial current pointer atomically via lib.sh before rendering units so node-exec resolves cleanly.
+  . "$lib_dir/lib.sh"
+  wb_init_paths
+  if [ "$was_installed" -eq 0 ]; then
+    wb_set_pointer current "$candidate_dir"
+    wb_log initial-release release "$release_id" commit "$target_commit"
+  else
+    wb_set_pointer staged "$candidate_dir"
+    wb_log stage-success release "$release_id" commit "$target_commit" replaced ""
+  fi
+
+  # Render systemd user units pointing at node-exec (never restarting active workbench-ptyd).
+  install -d "$unit_dir"
+  WORKBENCH_STATE_DIR="$state_dir" WORKBENCH_BIN_DIR="$bin_dir" WORKBENCH_NODE_BIN="$lib_dir/node-exec" WORKBENCH_RUNTIME_NAME="$runtime_name" \
+    /bin/sh "$lib_dir/render-unit.sh" > "$unit_dir/$unit_name.tmp" && mv -f "$unit_dir/$unit_name.tmp" "$unit_dir/$unit_name"
+  chmod 644 "$unit_dir/$unit_name"
+
+  WORKBENCH_STATE_DIR="$state_dir" WORKBENCH_BIN_DIR="$bin_dir" WORKBENCH_NODE_BIN="$lib_dir/node-exec" WORKBENCH_PTYD_RUNTIME_NAME="$ptyd_runtime_name" \
+    /bin/sh "$lib_dir/render-ptyd-unit.sh" > "$unit_dir/$ptyd_unit_name.tmp" && mv -f "$unit_dir/$ptyd_unit_name.tmp" "$unit_dir/$ptyd_unit_name"
+  chmod 644 "$unit_dir/$ptyd_unit_name"
+
+  # Install/refresh desktop icons & launcher entry on non-headless installs.
+  if [ "$HEADLESS" != "1" ]; then
+    wb_refresh_desktop_assets "$candidate_dir" "$bin_dir/anvi-bench"
+  fi
+
+  if [ "${WORKBENCH_SKIP_SYSTEMD:-0}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
+    wb_sctl daemon-reload || true
+    if [ "$HEADLESS" != "1" ]; then
+      wb_sctl enable "$unit_name" "$ptyd_unit_name" >/dev/null 2>&1 || true
+    fi
+  fi
+
+  if [ "$NO_START" -eq 0 ] && [ "${WORKBENCH_SKIP_SYSTEMD:-0}" != "1" ]; then
+    wb_i_log "Activating and verifying Anvilary Workbench (${RELEASE_TAG})..."
+    _force_arg=""
+    [ "$FORCE_RESTART" -eq 1 ] && _force_arg="--force"
+    if [ "$was_installed" -eq 0 ]; then
+      "$bin_dir/anvi-bench" start ${_force_arg:+"$_force_arg"}
+    else
+      "$bin_dir/anvi-bench" restart ${_force_arg:+"$_force_arg"}
+    fi
+    "$bin_dir/anvi-bench" --version
+    "$bin_dir/anvi-bench" status
+  else
+    "$bin_dir/anvi-bench" --version || true
+    wb_i_log "Staged successfully (--no-start or systemd skipped). Activate with: ${bin_dir}/anvi-bench start (or restart)"
+  fi
+
+  case ":${PATH}:" in
+    *":${bin_dir}:"*) ;;
+    *) wb_i_warn "${bin_dir} is not on PATH; add export PATH=\"${bin_dir}:\$PATH\" to your shell profile." ;;
+  esac
+  wb_i_log "Installation complete (${RELEASE_TAG})."
+}
+
+main "$@"

@@ -104,7 +104,7 @@ install -d "$bin_dir"
 
 install -m 644 "$script_dir/lib.sh" "$lib_dir/lib.sh"
 install -m 644 "$script_dir/control.mjs" "$lib_dir/control.mjs"
-for desktop_file in service-readiness.mjs desktop-runtime.mjs desktop-launch.mjs; do
+for desktop_file in service-readiness.mjs desktop-runtime.mjs desktop-launch.mjs binary-stage.mjs; do
   install -m 644 "$script_dir/$desktop_file" "$lib_dir/$desktop_file"
 done
 install -m 644 "$repo_dir/packages/shared/src/workbench-env.mjs" "$lib_dir/env.mjs"
@@ -117,6 +117,7 @@ if [ -f "$repo_dir/packages/desktop/package.json" ]; then
   [ -f "$lib_dir/desktop-runtime-version" ] || printf '%s' "$desktop_target_version" > "$lib_dir/desktop-runtime-version"
 fi
 
+install -m 755 "$script_dir/node-exec" "$lib_dir/node-exec"
 install -m 755 "$script_dir/update.sh" "$lib_dir/update.sh"
 install -m 755 "$script_dir/restart-helper.sh" "$lib_dir/restart-helper.sh"
 install -m 755 "$script_dir/render-unit.sh" "$lib_dir/render-unit.sh"
