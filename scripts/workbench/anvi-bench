@@ -184,6 +184,7 @@ case "$command_name" in
       rm -rf -- "$releases_dir" "$state_dir/current" "$state_dir/staged" "$state_dir/healthy" "$state_dir/previous" \
         "$state_dir/channel" "$state_dir/source_path" "$state_dir/node_path" "$state_dir/headless"
     fi
+    exec 9>&- 2>/dev/null || true
     wb_ui_msg SUCCESS "Anvilary Workbench removed cleanly. User configuration (${XDG_CONFIG_HOME:-$HOME/.config}/workbench) and browser profiles (${_data_home}/workbench-desktop) were preserved."
     wb_ui_msg INFO "To remove the optional system Electron runtime package separately: sudo apt-get remove workbench-electron-*"
     exit 0

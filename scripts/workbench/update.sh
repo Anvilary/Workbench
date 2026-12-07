@@ -175,24 +175,61 @@ if [ "$update_mode" = "release" ]; then
     github_api="${WORKBENCH_GITHUB_API_BASE:-https://api.github.com}"
     allow_http="${WORKBENCH_ALLOW_LOCALHOST_HTTP:-0}"
 
-    fetch_rel_url() {
-      _u="$1"; _out="$2"
-      case "$_u" in
+    validate_rel_url() {
+      case "$1" in
         https://api.github.com/*|https://github.com/*|https://objects.githubusercontent.com/*|https://release-assets.githubusercontent.com/*|https://github-releases.githubusercontent.com/*)
-          _proto="=https"
+          return 0
           ;;
         https://*)
-          fail fetch "Refusing untrusted HTTPS host outside GitHub Releases: $_u"
+          fail fetch "Refusing untrusted HTTPS host outside GitHub Releases: $1"
           ;;
         http://127.0.0.1:*|http://localhost:*)
-          [ "$allow_http" = "1" ] || fail fetch "Refusing insecure non-HTTPS URL: $_u"
-          _proto="=https,http"
+          [ "$allow_http" = "1" ] || fail fetch "Refusing insecure non-HTTPS URL: $1"
+          return 0
           ;;
-        *) fail fetch "Refusing non-HTTPS URL: $_u" ;;
+        *) fail fetch "Refusing non-HTTPS URL: $1" ;;
       esac
-      curl -fsSL --proto "$_proto" --tlsv1.2 --connect-timeout 15 --max-time 600 \
-        --retry 3 --retry-delay 2 -H "Accept: application/vnd.github+json" \
-        -H "User-Agent: anvilary-workbench-updater/1" -o "$_out" "$_u"
+    }
+
+    fetch_rel_url() {
+      _cur="$1"; _out="$2"
+      _hdr="$tmp_dl_dir/curl-headers.$$"
+      _hops=0
+      while [ "$_hops" -lt 6 ]; do
+        validate_rel_url "$_cur"
+        _proto="=https"
+        [ "$allow_http" = "1" ] && _proto="=https,http"
+        rm -f -- "$_hdr"
+        curl -sS --proto "$_proto" --tlsv1.2 --connect-timeout 15 --max-time 600 \
+          --retry 3 --retry-delay 2 -H "Accept: application/vnd.github+json" \
+          -H "User-Agent: anvilary-workbench-updater/1" -D "$_hdr" -o "$_out" "$_cur" || { rm -f -- "$_hdr"; return 1; }
+        _status=$(awk 'toupper($1) ~ /^HTTP\// { code=$2 } END { print code }' "$_hdr" | tr -d '\r')
+        case "$_status" in
+          200|201|204)
+            rm -f -- "$_hdr"
+            return 0
+            ;;
+          301|302|303|307|308)
+            _loc=$(awk 'tolower($0) ~ /^location:[[:space:]]*/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); loc=$0 } END { print loc }' "$_hdr")
+            rm -f -- "$_hdr"
+            [ -n "$_loc" ] || return 1
+            case "$_loc" in
+              http://*|https://*) _cur="$_loc" ;;
+              /*)
+                _origin=$(printf '%s' "$_cur" | sed -E 's|^([a-zA-Z0-9+.-]+://[^/]+).*|\1|')
+                _cur="${_origin}${_loc}"
+                ;;
+              *) return 1 ;;
+            esac
+            _hops=$((_hops + 1))
+            ;;
+          *)
+            rm -f -- "$_hdr"
+            return 1
+            ;;
+        esac
+      done
+      return 1
     }
 
     printf '%s' "$github_repo" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' || fail pre-check "Invalid repository identifier: $github_repo"

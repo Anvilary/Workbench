@@ -99,6 +99,9 @@ esac
 
 install -d -m 700 "$lib_dir" "$state_dir" "$state_dir/releases"
 install -d "$bin_dir"
+if command -v flock >/dev/null 2>&1; then
+  wb_lock_update 0 || { wb_ui_msg_err ERROR 'Another Workbench install, update, or uninstall is already in progress.'; exit 1; }
+fi
 [ -f "$state_dir/source_path" ] || printf '%s\n' "$repo_dir" > "$state_dir/source_path"
 [ -n "$node_bin" ] && printf '%s\n' "$node_bin" > "$state_dir/node_path"
 
@@ -166,9 +169,13 @@ if [ "$mode" = --service ]; then
     elif [ "$_initial_headless" = 1 ]; then
       printf 'headless\n' > "$state_dir/headless"
     fi
+    exec 9>&- 2>/dev/null || true
     WORKBENCH_STATE_DIR="$state_dir" WORKBENCH_LIB_DIR="$lib_dir" WORKBENCH_NODE_BIN="$node_bin" WORKBENCH_BIN_DIR="$bin_dir" \
       WORKBENCH_HEADLESS="$_initial_headless" \
       /bin/sh "$lib_dir/update.sh" --initial --source "$repo_dir"
+    if command -v flock >/dev/null 2>&1; then
+      wb_lock_update 0 || { wb_ui_msg_err ERROR 'Another Workbench install, update, or uninstall is already in progress.'; exit 1; }
+    fi
   fi
   # Render and install workbench.service (backend)
   WORKBENCH_NODE_BIN="$node_bin" WORKBENCH_STATE_DIR="$state_dir" WORKBENCH_BIN_DIR="$bin_dir" WORKBENCH_RUNTIME_NAME="$runtime_name" \

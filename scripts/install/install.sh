@@ -91,28 +91,72 @@ EOF
   }
 
   curl_fetch() {
-    validate_url "$1"
-    _proto="=https"
-    [ "$ALLOW_LOCALHOST_HTTP" = "1" ] && _proto="=https,http"
-    if [ -n "${GITHUB_TOKEN:-}" ]; then
-      curl -fsSL --proto "$_proto" --tlsv1.2 --connect-timeout 15 --max-time 600 \
-        --retry 3 --retry-delay 2 \
-        -H "Accept: application/vnd.github+json" \
-        -H "User-Agent: anvilary-workbench-installer/1" \
-        -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-        -o "$2" "$1"
-    else
-      curl -fsSL --proto "$_proto" --tlsv1.2 --connect-timeout 15 --max-time 600 \
-        --retry 3 --retry-delay 2 \
-        -H "Accept: application/vnd.github+json" \
-        -H "User-Agent: anvilary-workbench-installer/1" \
-        -o "$2" "$1"
-    fi
+    _cur_url="$1"
+    _dest="$2"
+    _hdr="$TMP_DIR/curl-headers.$$"
+    _hops=0
+    while [ "$_hops" -lt 6 ]; do
+      validate_url "$_cur_url"
+      _proto="=https"
+      [ "$ALLOW_LOCALHOST_HTTP" = "1" ] && _proto="=https,http"
+      rm -f -- "$_hdr"
+      case "$_cur_url" in
+        https://api.github.com/*)
+          if [ -n "${GITHUB_TOKEN:-}" ]; then
+            curl -sS --proto "$_proto" --tlsv1.2 --connect-timeout 15 --max-time 600 \
+              --retry 3 --retry-delay 2 \
+              -H "Accept: application/vnd.github+json" \
+              -H "User-Agent: anvilary-workbench-installer/1" \
+              -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+              -D "$_hdr" -o "$_dest" "$_cur_url" || { rm -f -- "$_hdr"; return 1; }
+          else
+            curl -sS --proto "$_proto" --tlsv1.2 --connect-timeout 15 --max-time 600 \
+              --retry 3 --retry-delay 2 \
+              -H "Accept: application/vnd.github+json" \
+              -H "User-Agent: anvilary-workbench-installer/1" \
+              -D "$_hdr" -o "$_dest" "$_cur_url" || { rm -f -- "$_hdr"; return 1; }
+          fi
+          ;;
+        *)
+          curl -sS --proto "$_proto" --tlsv1.2 --connect-timeout 15 --max-time 600 \
+            --retry 3 --retry-delay 2 \
+            -H "User-Agent: anvilary-workbench-installer/1" \
+            -D "$_hdr" -o "$_dest" "$_cur_url" || { rm -f -- "$_hdr"; return 1; }
+          ;;
+      esac
+      _status=$(awk 'toupper($1) ~ /^HTTP\// { code=$2 } END { print code }' "$_hdr" | tr -d '\r')
+      case "$_status" in
+        200|201|204)
+          rm -f -- "$_hdr"
+          return 0
+          ;;
+        301|302|303|307|308)
+          _loc=$(awk 'tolower($0) ~ /^location:[[:space:]]*/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); loc=$0 } END { print loc }' "$_hdr")
+          rm -f -- "$_hdr"
+          [ -n "$_loc" ] || wb_i_die "HTTP redirect without Location header from $_cur_url"
+          case "$_loc" in
+            http://*|https://*) _cur_url="$_loc" ;;
+            /*)
+              _origin=$(printf '%s' "$_cur_url" | sed -E 's|^([a-zA-Z0-9+.-]+://[^/]+).*|\1|')
+              _cur_url="${_origin}${_loc}"
+              ;;
+            *) wb_i_die "Refusing unsupported relative redirect '$_loc' from $_cur_url" ;;
+          esac
+          _hops=$((_hops + 1))
+          ;;
+        *)
+          rm -f -- "$_hdr"
+          wb_i_warn "HTTP request failed (${_status:-unknown}) for $_cur_url"
+          return 1
+          ;;
+      esac
+    done
+    wb_i_die "Too many HTTP redirects fetching $1"
   }
 
   # 1. Privilege and environment sanity checks before mutating anything.
   : "${HOME:?HOME is required}"
-  if [ "$(id -u)" -eq 0 ] && [ "${WORKBENCH_ALLOW_ROOT_INSTALL:-0}" != "1" ]; then
+  if [ "$(id -u)" -eq 0 ]; then
     wb_i_die 'Do not run install.sh as root or via sudo. Run it as your normal desktop user; sudo will be invoked only if a system Electron runtime .deb must be installed.'
   fi
 
@@ -406,15 +450,59 @@ PY
         }
       ' || wb_i_die "Runtime .deb security inspection failed for ${DEB_NAME}."
 
+      # Inspect DEBIAN control metadata and maintainer scripts before privileged installation.
+      deb_ctrl_dir="$TMP_DIR/deb-ctrl"
+      rm -rf -- "$deb_ctrl_dir"
+      mkdir -m 700 "$deb_ctrl_dir"
+      dpkg-deb --control "$deb_path" "$deb_ctrl_dir" || wb_i_die "Failed to inspect .deb control metadata for ${DEB_NAME}."
+      for _cf in "$deb_ctrl_dir"/* "$deb_ctrl_dir"/.*; do
+        _bn=$(basename -- "$_cf")
+        case "$_bn" in
+          .|..) continue ;;
+          control|postinst|postrm)
+            [ -f "$_cf" ] && [ ! -L "$_cf" ] || wb_i_die "Unsafe maintainer file type in ${DEB_NAME}: $_bn"
+            ;;
+          *)
+            wb_i_die "Unexpected maintainer control file in ${DEB_NAME}: $_bn"
+            ;;
+        esac
+      done
+      if grep -Eq '^(Pre-Depends|Breaks|Replaces|Conflicts):' "$deb_ctrl_dir/control"; then
+        wb_i_die "Unexpected package relationship header in ${DEB_NAME} control file."
+      fi
+      for _ms in postinst postrm; do
+        [ -f "$deb_ctrl_dir/$_ms" ] || continue
+        if [ "$_ms" = "postinst" ]; then
+          expected_ms="#!/bin/sh
+set -e
+case \"\$1\" in
+  configure)
+    if command -v apparmor_parser >/dev/null 2>&1 && test -w /sys/kernel/security/apparmor/.load && test -f /etc/apparmor.d/workbench-electron-${expected_deb_ev}; then
+      apparmor_parser -r /etc/apparmor.d/workbench-electron-${expected_deb_ev}
+    fi
+    ;;
+esac"
+        else
+          expected_ms="#!/bin/sh
+set -e
+case \"\$1\" in
+  remove|purge)
+    if command -v apparmor_parser >/dev/null 2>&1 && test -w /sys/kernel/security/apparmor/.remove; then
+      printf 'profile workbench-electron-%s {}\n' '${expected_deb_ev}' | apparmor_parser -R >/dev/null 2>&1 || true
+    fi
+    ;;
+esac"
+        fi
+        actual_ms=$(sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' "$deb_ctrl_dir/$_ms")
+        [ "$actual_ms" = "$expected_ms" ] ||
+          wb_i_die "Maintainer script $_ms in ${DEB_NAME} failed strict AppArmor policy verification."
+      done
+
       verify_sha256 "$deb_path" "$DEB_NAME" >/dev/null
       if [ -n "${WORKBENCH_DEB_EXTRACT_ROOT:-}" ]; then
         wb_i_log "Extracting verified .deb into isolated test root: ${WORKBENCH_DEB_EXTRACT_ROOT}"
         mkdir -p "$WORKBENCH_DEB_EXTRACT_ROOT"
         dpkg-deb -x "$deb_path" "$WORKBENCH_DEB_EXTRACT_ROOT"
-      elif [ "$(id -u)" -eq 0 ]; then
-        wb_i_log "Installing verified Electron runtime package via apt-get..."
-        DEBIAN_FRONTEND=noninteractive apt-get update -qq || true
-        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$deb_path"
       else
         require_cmd sudo
         wb_i_log "Installing verified Electron runtime package via sudo apt-get..."
@@ -434,11 +522,13 @@ PY
     printf 'headless\n' > "$state_dir/headless"
   fi
 
-  # 5. Acquire exclusive lifecycle lock before mutating user release store or helpers.
+  # 5. Acquire canonical exclusive update lock (${WORKBENCH_UPDATE_LOCK:-$state_dir/update.lock}) before mutating state.
   install -d -m 700 "$state_dir" "$state_dir/releases" "$lib_dir" "${XDG_STATE_HOME:-$HOME/.local/state}/workbench/logs"
   install -d "$bin_dir"
+  update_lock="${WORKBENCH_UPDATE_LOCK:-${MAW_UPDATE_LOCK:-$state_dir/update.lock}}"
+  mkdir -p "$(dirname -- "$update_lock")"
   if command -v flock >/dev/null 2>&1; then
-    exec 9>>"$state_dir/.update.lock"
+    exec 9>>"$update_lock"
     flock -n 9 || wb_i_die 'Another Workbench install, update, or uninstall is already in progress.'
   fi
 
@@ -552,6 +642,7 @@ PY
     "$bin_dir/anvi-bench" --version
     "$bin_dir/anvi-bench" status
   else
+    exec 9>&- 2>/dev/null || true
     "$bin_dir/anvi-bench" --version || true
     wb_i_log "Staged successfully (--no-start or systemd skipped). Activate with: ${bin_dir}/anvi-bench start (or restart)"
   fi
