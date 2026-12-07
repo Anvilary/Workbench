@@ -221,11 +221,23 @@ async function main() {
       });
     }
 
-    // Shared env helper & canonical lifecycle scripts.
-    await cp(
-      path.join(root, 'packages/shared/src/workbench-env.mjs'),
-      path.join(payloadDir, 'packages/shared/src/workbench-env.mjs'),
-    );
+    // Shared runtime modules (.mjs/.cjs/.js/.json) & canonical lifecycle scripts.
+    await cp(path.join(root, 'packages/shared/package.json'), path.join(payloadDir, 'packages/shared/package.json'));
+    const sharedSrcRoot = path.join(root, 'packages/shared/src');
+    const copyRuntimeFiles = async (srcDir, relPrefix = '') => {
+      for (const entry of (await readdir(srcDir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+        const rel = relPrefix ? path.join(relPrefix, entry.name) : entry.name;
+        const abs = path.join(srcDir, entry.name);
+        if (entry.isDirectory()) {
+          await copyRuntimeFiles(abs, rel);
+        } else if (entry.isFile() && /\.(mjs|cjs|js|json)$/.test(entry.name)) {
+          const dest = path.join(payloadDir, 'packages/shared/src', rel);
+          await mkdir(path.dirname(dest), { recursive: true });
+          await cp(abs, dest);
+        }
+      }
+    };
+    await copyRuntimeFiles(sharedSrcRoot);
     const workbenchScripts = [
       'activate-guard.sh',
       'anvi-bench',
@@ -263,13 +275,23 @@ async function main() {
       execFileSync('strip', ['--strip-unneeded', bundledNodePath], { stdio: 'ignore' });
     } catch {}
 
-    // Verify bundled Node executes cleanly and resolves staged native + ESM server dependencies.
+    // Verify bundled Node executes cleanly and resolves staged native, ESM, and shared desktop modules.
     execFileSync(
       bundledNodePath,
       [
         '--input-type=module',
         '-e',
-        'import { createRequire } from "node:module"; const req = createRequire(import.meta.url); req("./packages/server/node_modules/node-pty"); await import("./packages/server/node_modules/chokidar/index.js"); console.log(process.versions.node, process.versions.modules);',
+        [
+          'import { createRequire } from "node:module";',
+          'const req = createRequire(import.meta.url);',
+          'req("./packages/server/node_modules/node-pty");',
+          'await import("./packages/server/node_modules/chokidar/index.js");',
+          'await import("./packages/desktop/policy.mjs");',
+          'await import("./packages/desktop/src/app/process-setup.mjs");',
+          'await import("./packages/desktop/src/app/shell-shortcuts.mjs");',
+          'await import("./packages/desktop/src/browser/navigation-guard.mjs");',
+          'console.log(process.versions.node, process.versions.modules);',
+        ].join(' '),
       ],
       { cwd: payloadDir, stdio: 'inherit' },
     );
