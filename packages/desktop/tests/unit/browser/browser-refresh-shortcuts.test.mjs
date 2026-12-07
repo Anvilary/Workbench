@@ -253,4 +253,103 @@ test('applyLayout returns OS focus to main window when focus moves from embedded
     views: [{ id: 'web-2', bounds: { x: 600, y: 0, width: 600, height: 800 } }],
   });
   assert.equal(winFocused, 3, 'main window must regain OS focus when focused web-1 detaches while web-2 stays visible');
+
+  // Case 4: Overlay covers focused view without changing focusedId (focusChanged === false, view detached)
+  childFocused = true;
+  state.views.set('web-1', view);
+  state.attachedViews.clear();
+  state.attachedViews.set('web-1', view);
+  state.layoutFocusedId = 'web-1';
+  applyLayout({
+    focusedId: 'web-1',
+    viewport: { width: 1200, height: 800 },
+    views: [],
+  });
+  assert.equal(winFocused, 4, 'main window must regain OS focus when overlay detaches focused WebContentsView even if focusedId is unchanged');
+
+  // Case 5: Geometry update while focused view stays attached with focusChanged === false must NOT steal focus
+  childFocused = true;
+  state.attachedViews.set('web-1', view);
+  state.layoutFocusedId = 'web-1';
+  applyLayout({
+    focusedId: 'web-1',
+    viewport: { width: 1200, height: 800 },
+    views: [{ id: 'web-1', bounds: { x: 0, y: 0, width: 1000, height: 800 } }],
+  });
+  assert.equal(winFocused, 4, 'normal geometry update keeping focused view attached must not steal focus back to main window');
+
+  // Case 6: Passive occlusion (toast) must NOT transfer OS focus to main window, and reattaching restores browser focus
+  let childFocusCalls = 0;
+  const viewWithCounter = {
+    webContents: {
+      isDestroyed: () => false,
+      isFocused: () => childFocused,
+      focus: () => { childFocused = true; childFocusCalls += 1; },
+      invalidate() {},
+      setBackgroundThrottling() {},
+    },
+    setBounds() {},
+    setVisible() {},
+  };
+  childFocused = true;
+  state.views.set('web-1', viewWithCounter);
+  state.attachedViews.set('web-1', viewWithCounter);
+  state.layoutFocusedId = 'web-1';
+  applyLayout({
+    focusedId: 'web-1',
+    viewport: { width: 1200, height: 800 },
+    views: [],
+    interactiveOverlay: false,
+    shellFocused: false,
+  });
+  assert.equal(winFocused, 4, 'passive toast occlusion must NOT focus main window');
+  childFocused = false;
+  applyLayout({
+    focusedId: 'web-1',
+    viewport: { width: 1200, height: 800 },
+    views: [{ id: 'web-1', bounds: { x: 0, y: 0, width: 1000, height: 800 } }],
+    interactiveOverlay: false,
+    shellFocused: false,
+  });
+  assert.equal(childFocusCalls, 1, 'reattaching after passive toast disappears must restore browser focus');
+
+  // Case 7: Passive occlusion followed by deliberate shell focus (e.g. address bar) must NOT steal focus back to browser
+  childFocused = true;
+  applyLayout({
+    focusedId: 'web-1',
+    viewport: { width: 1200, height: 800 },
+    views: [],
+    interactiveOverlay: false,
+    shellFocused: false,
+  });
+  assert.equal(winFocused, 4, 'passive occlusion must still avoid stealing window focus');
+  childFocused = false;
+  applyLayout({
+    focusedId: 'web-1',
+    viewport: { width: 1200, height: 800 },
+    views: [{ id: 'web-1', bounds: { x: 0, y: 0, width: 1000, height: 800 } }],
+    interactiveOverlay: false,
+    shellFocused: true,
+  });
+  assert.equal(childFocusCalls, 1, 'deliberate shell focus during passive occlusion must prevent stale browser refocus');
+
+  // Case 8: Interactive overlay focuses main window, cancellation restores browser focus, confirmation switches cleanly
+  childFocused = true;
+  applyLayout({
+    focusedId: 'web-1',
+    viewport: { width: 1200, height: 800 },
+    views: [],
+    interactiveOverlay: true,
+    shellFocused: false,
+  });
+  assert.equal(winFocused, 5, 'interactive overlay detaching focused browser view must focus main window');
+  childFocused = false;
+  applyLayout({
+    focusedId: 'web-1',
+    viewport: { width: 1200, height: 800 },
+    views: [{ id: 'web-1', bounds: { x: 0, y: 0, width: 1000, height: 800 } }],
+    interactiveOverlay: false,
+    shellFocused: false,
+  });
+  assert.equal(childFocusCalls, 2, 'cancelling interactive overlay must restore focus to previously focused browser view');
 });
