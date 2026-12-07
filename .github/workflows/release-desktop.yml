@@ -47,7 +47,7 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
     permissions:
       contents: read
     steps:

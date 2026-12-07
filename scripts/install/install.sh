@@ -138,14 +138,18 @@ EOF
 
   supported=0
   case "$distro_id" in
-    ubuntu|debian|pop|linuxmint|elementary|zorin|neon) supported=1 ;;
+    ubuntu|pop|linuxmint|elementary|zorin|neon) supported=1 ;;
   esac
   if [ "$supported" -eq 0 ]; then
     case " $distro_like " in
-      *" ubuntu "*|*" debian "*) supported=1 ;;
+      *" ubuntu "*) supported=1 ;;
     esac
   fi
-  [ "$supported" -eq 1 ] || wb_i_die "Unsupported Linux distribution '${distro_pretty:-$distro_id}'. Qualified target: Ubuntu/Debian (.deb)."
+  if [ "$supported" -ne 1 ] && [ "${WORKBENCH_ALLOW_UNQUALIFIED_DISTRO:-0}" = "1" ]; then
+    supported=1
+    wb_i_warn "Proceeding on unqualified Linux distribution '${distro_pretty:-$distro_id}' via WORKBENCH_ALLOW_UNQUALIFIED_DISTRO=1."
+  fi
+  [ "$supported" -eq 1 ] || wb_i_die "Unsupported Linux distribution '${distro_pretty:-$distro_id}'. Qualified target: Ubuntu 24.04 LTS+ (x86_64). Set WORKBENCH_ALLOW_UNQUALIFIED_DISTRO=1 only for unsupported self-testing."
 
   raw_arch="${WORKBENCH_OVERRIDE_UNAME_M:-$(uname -m)}"
   case "$raw_arch" in

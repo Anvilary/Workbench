@@ -96,7 +96,7 @@ Leave Workbench running on your host machine and reach it over a private SSH tun
 
 ## Supported Platforms and Prerequisites
 
-- **Linux Desktop Workstation (`v0.9.0` Primary Target)**: **Ubuntu 24.04 LTS (`x86_64` / `amd64`)** and **Ubuntu / Debian derivatives** with X11 or Wayland desktop environment, `systemd --user` sessions, and `dpkg`/`apt-get` (for initial system Electron runtime dependencies). Standalone GitHub Release artifacts include the bundled Node.js runtime and prebuilt native `node-pty`, so end users do **not** need Git, Node.js, pnpm, Python, or a C++ compiler.
+- **Linux Desktop Workstation (`v0.9.0` Qualified Target)**: **Ubuntu 24.04 LTS (`x86_64` / `amd64`)** and compatible **Ubuntu 24.04+ desktop releases** (`GLIBC >= 2.39`, AppArmor `abi/4.0`, X11 or Wayland with `systemd --user`, `dpkg`/`apt-get`). Earlier Ubuntu releases (such as `22.04`) and `Debian` are not claimed supported unless separately qualified. Standalone GitHub Release artifacts include the bundled Node.js runtime and prebuilt native `node-pty`, so end users do **not** need Git, Node.js, pnpm, Python, or a C++ compiler.
 - **Headless Web Server / CLI Package (Windows, macOS, Linux)**: The headless Node.js package runs on Node.js 20+ (validated in CI across Linux, macOS, and Windows). Native Windows and macOS Electron desktop installers are **not** shipped.
 - **Source Development Checkouts**: Contributors building locally from Git use **Node.js >= 22.12** (`22.13+` for full local checks) and **pnpm 12** (`corepack enable`).
 - **AI Coding CLIs (Optional)**: Install your preferred CLIs (`claude`, `codex`, `opencode`, `agy`, `pi`) on your `PATH`.
@@ -105,7 +105,7 @@ Leave Workbench running on your host machine and reach it over a private SSH tun
 
 ## Installation and Launch
 
-### Option 1: Official Linux Desktop Release (`v0.9.0`, Ubuntu / Debian `x86_64`)
+### Option 1: Official Linux Desktop Release (`v0.9.0`, Ubuntu 24.04+ `x86_64`)
 
 Once `v0.9.0` is published on [GitHub Releases](https://github.com/Anvilary/Workbench/releases) and the `anvilary.tools` endpoint is active, install Workbench cleanly in one command with no build toolchain required:
 
@@ -129,7 +129,7 @@ sh install.sh --version v0.9.0
 ```
 
 What the installer does:
-1. Verifies Linux `x86_64` (`Ubuntu`/`Debian`), downloads `SHA256SUMS.txt` and `anvilary-workbench-payload-0.9.0-linux-amd64.tar.gz`, and checks SHA-256 digests before extracting or modifying system state (note: `SHA256SUMS.txt` verifies integrity against the same release publisher; transport authenticity relies on HTTPS TLS).
+1. Verifies Linux `x86_64` (`Ubuntu`), downloads `SHA256SUMS.txt` and `anvilary-workbench-payload-0.9.0-linux-amd64.tar.gz`, and checks SHA-256 digests before extracting or modifying system state (note: `SHA256SUMS.txt` verifies integrity against the same release publisher; transport authenticity relies on HTTPS TLS).
 2. Installs the co-installable versioned Electron runtime package (`workbench-electron-45.2.0_amd64.deb`, with root-owned `chrome-sandbox` and AppArmor profile) via `sudo apt-get install` strictly if missing or unverified.
 3. Stages the self-contained user payload into `~/.local/share/workbench/releases/<id>`, configures `anvi-bench` (alias `workbench`) in `~/.local/bin`, renders `systemd --user` services (`workbench.service` and `workbench-ptyd.service`), installs the **Workbench** desktop entry, and verifies authenticated readiness. Existing source-installed instances transition safely while preserving `~/.config/workbench`, `~/.local/share/workbench-desktop`, browser profiles, and live `workbench-ptyd` terminals.
 
@@ -233,7 +233,7 @@ The full list of documents is in the [documentation index](docs/README.md).
 
 ## Known Boundaries and Honest Limitations
 
-- **Desktop Platform Support (`v0.9.0`)**: Official native Electron desktop releases are qualified for Ubuntu (`x86_64`, `24.04 LTS` primary qualification target; Debian derivatives using compatible GTK/X11/AppArmor user namespaces). Native Windows and macOS Electron desktop installers are not shipped (headless Node.js server/CLI compatibility is tested in CI).
+- **Desktop Platform Support (`v0.9.0`)**: Official native Electron desktop releases are built on `ubuntu-24.04` (`x86_64`) for **Ubuntu 24.04 LTS (`x86_64`)** and compatible Ubuntu releases (`GLIBC >= 2.39`, AppArmor `abi/4.0`). Older Ubuntu releases, Debian, and native Windows/macOS Electron desktop installers are not claimed supported unless separately qualified (headless Node.js server/CLI compatibility is tested in CI).
 - **Maintenance Mode**: Following `v0.9.0` publication and acceptance, Workbench transitions into maintenance mode focused on bug fixes, security maintenance, and runtime compatibility.
 - **Open File Tab Action**: The `Open File...` entry in the pane `+` tab menu is currently disabled and marked `Coming soon`.
 - **Authenticated Third-Party Web Exports**: Native browser downloads (including Save As, remembered destinations, and Perplexity/GitHub `blob:` flows) are verified with deterministic synthetic fixtures; third-party site changes behind authenticated sessions may require future policy updates.
