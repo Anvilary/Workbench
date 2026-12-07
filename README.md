@@ -7,11 +7,15 @@
 An open-source product from [Anvilary Tools](https://anvilary.tools).
 
 [![CI](https://github.com/Anvilary/Workbench/actions/workflows/ci.yml/badge.svg)](https://github.com/Anvilary/Workbench/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/badge/release-v0.9.0-d97442.svg)](https://github.com/Anvilary/Workbench/releases)
 [![license: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
 [![Electron](https://img.shields.io/badge/electron-45.2.0-blue.svg)](https://www.electronjs.org/)
 [![React](https://img.shields.io/badge/react-18.3-61dafb.svg)](https://react.dev/)
 
 **English** · [Español](README.es.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [한국어](README.ko.md) · [Français](README.fr.md) · [Deutsch](README.de.md)
+
+> [!NOTE]
+> **`v0.9.0` is the first official Anvilary Workbench release.** Following publication and acceptance, Workbench enters maintenance mode (bug fixes, security updates, and stability maintenance rather than continuous feature expansion). Local repository documentation covers the `v0.9.0` Linux desktop installer (`https://anvilary.tools/workbench/install.sh` goes live once `v0.9.0` is published and the website endpoint is deployed).
 
 ---
 
@@ -92,74 +96,78 @@ Leave Workbench running on your host machine and reach it over a private SSH tun
 
 ## Supported Platforms and Prerequisites
 
-- **Desktop Workstation (Primary Target)**: **Linux (Ubuntu / Debian)** with X11 or Wayland desktop environment, systemd user sessions (for production service installation), **Node.js >= 22.12** (Node.js 22.13+ required for full local test and check suites), and **pnpm 12** (`corepack enable` uses the pinned `pnpm@12.21.0`).
-- **Headless Web Server / CLI Package**: Runs on Node.js 20+ (validated in CI across Linux, macOS, and Windows for the headless server/CLI package only). Native Windows and macOS Electron desktop installers are not yet shipped.
-- **AI Coding CLIs (Optional)**: Install your preferred CLIs (`claude`, `codex`, `opencode`, `agy`) on your `PATH`.
+- **Linux Desktop Workstation (`v0.9.0` Primary Target)**: **Ubuntu 24.04 LTS (`x86_64` / `amd64`)** and **Ubuntu / Debian derivatives** with X11 or Wayland desktop environment, `systemd --user` sessions, and `dpkg`/`apt-get` (for initial system Electron runtime dependencies). Standalone GitHub Release artifacts include the bundled Node.js runtime and prebuilt native `node-pty`, so end users do **not** need Git, Node.js, pnpm, Python, or a C++ compiler.
+- **Headless Web Server / CLI Package (Windows, macOS, Linux)**: The headless Node.js package runs on Node.js 20+ (validated in CI across Linux, macOS, and Windows). Native Windows and macOS Electron desktop installers are **not** shipped.
+- **Source Development Checkouts**: Contributors building locally from Git use **Node.js >= 22.12** (`22.13+` for full local checks) and **pnpm 12** (`corepack enable`).
+- **AI Coding CLIs (Optional)**: Install your preferred CLIs (`claude`, `codex`, `opencode`, `agy`, `pi`) on your `PATH`.
 
 ---
 
 ## Installation and Launch
 
-### Option 1: Development Launch (Isolated Prototype, No Systemd Changes)
+### Option 1: Official Linux Desktop Release (`v0.9.0`, Ubuntu / Debian `x86_64`)
+
+Once `v0.9.0` is published on [GitHub Releases](https://github.com/Anvilary/Workbench/releases) and the `anvilary.tools` endpoint is active, install Workbench cleanly in one command with no build toolchain required:
+
+```sh
+curl -fsSL https://anvilary.tools/workbench/install.sh | sh
+```
+
+**Inspect before executing (recommended alternative):**
+
+```sh
+curl -fsSLO https://anvilary.tools/workbench/install.sh
+less install.sh
+sh install.sh
+```
+
+**Direct GitHub Release installer command (does not depend on `anvilary.tools`):**
+
+```sh
+curl -fsSLO https://github.com/Anvilary/Workbench/releases/download/v0.9.0/install.sh
+sh install.sh --version v0.9.0
+```
+
+What the installer does:
+1. Verifies Linux `x86_64` (`Ubuntu`/`Debian`), downloads `SHA256SUMS.txt` and `anvilary-workbench-payload-0.9.0-linux-amd64.tar.gz`, and checks SHA-256 digests before extracting or modifying system state (note: `SHA256SUMS.txt` verifies integrity against the same release publisher; transport authenticity relies on HTTPS TLS).
+2. Installs the co-installable versioned Electron runtime package (`workbench-electron-45.2.0_amd64.deb`, with root-owned `chrome-sandbox` and AppArmor profile) via `sudo apt-get install` strictly if missing or unverified.
+3. Stages the self-contained user payload into `~/.local/share/workbench/releases/<id>`, configures `anvi-bench` (alias `workbench`) in `~/.local/bin`, renders `systemd --user` services (`workbench.service` and `workbench-ptyd.service`), installs the **Workbench** desktop entry, and verifies authenticated readiness. Existing source-installed instances transition safely while preserving `~/.config/workbench`, `~/.local/share/workbench-desktop`, browser profiles, and live `workbench-ptyd` terminals.
+
+Routine packaged updates, rollbacks, and uninstallation:
+
+```sh
+anvi-bench --version               # Print installed version, release ID, commit, and Electron version
+anvi-bench status                  # Inspect service health, release pointers, and live terminal count
+anvi-bench update --no-restart     # Download, SHA-256 verify, and stage the latest release
+anvi-bench restart                 # Safely promote the staged release (preserves workbench-ptyd sessions)
+anvi-bench rollback                # Revert to the previous verified healthy release
+anvi-bench uninstall               # Remove services and launchers (preserves configs and browser profiles)
+```
+
+### Option 2: Source-Development Launch & Source-Based Service Installation
 
 Use this workflow to build and run Workbench directly from a cloned checkout with isolated temporary state in `.native-chatgpt-local/`:
 
 ```bash
-# Clone the repository
 git clone https://github.com/Anvilary/Workbench.git
 cd Workbench
-
-# Install dependencies using the frozen lockfile
 pnpm install --frozen-lockfile
-
-# Build server and web production bundles
 pnpm build
-
-# Launch the isolated desktop prototype
 pnpm desktop
 ```
 
-### Option 2: Production Linux Installation (Supervised Systemd Services + Desktop Runtime)
-
-For daily local workstation use on Ubuntu/Debian with persistent `workbench-ptyd.service` terminal supervision, atomic release staging, and desktop launcher integration:
-
-For a legacy installation that already has data or services, use the [identity migration](docs/architecture/identity-migration.md) before installing the canonical services.
-
-From the repository checkout, the root `Makefile` delegates directly to the canonical installer and CLI:
+For source-based local service installation on Ubuntu/Debian (or legacy migration, see [identity migration](docs/architecture/identity-migration.md)):
 
 ```bash
-# 1. Install dependencies and build
 pnpm install --frozen-lockfile
 make build
-
-# 2. Install the launcher scripts, initial isolated release, and systemd user units
 make install
-
-# 3. Build and install the sandboxed Electron desktop runtime package (.deb) and desktop icons
 make install-desktop
-
-# 4. Start the supervised local service and launch Workbench desktop
 make start
 make desktop
 ```
 
-After installation, `anvi-bench` (and its `workbench` alias) works from any directory without needing the repository checkout or `make`:
-
-```bash
-anvi-bench start
-anvi-bench desktop
-```
-
-The `Makefile` is a repository-level convenience interface around the same scripts; obsolete `maw` and `anvil-bench` shims are cleaned up during installation and updates after verifying file ownership.
-
-Routine updates distinguish between staging and live activation:
-
-```bash
-make update                      # Equivalent to: anvi-bench update --no-restart (stages without restarting)
-make upgrade                     # Equivalent to: anvi-bench update --restart (stages and activates safely)
-anvi-bench restart               # Activate a previously staged release while preserving workbench-ptyd.service
-anvi-bench status                # Inspect service health, release pointers, and live terminal count
-```
+For headless server/CLI compatibility on Node.js 20+ (Linux, macOS, Windows), build `dist-npm/` with `pnpm build:npm` or install the npm tarball. Existing source installations can upgrade to published GitHub Release artifacts using `anvi-bench update --release` or `install.sh`.
 
 ---
 
@@ -225,7 +233,8 @@ The full list of documents is in the [documentation index](docs/README.md).
 
 ## Known Boundaries and Honest Limitations
 
-- **Desktop Platform Support**: Native Electron desktop packaging and supervision currently target Linux (Ubuntu / Debian with X11 or Wayland). Native Windows and macOS desktop installers are not yet available.
+- **Desktop Platform Support (`v0.9.0`)**: Official native Electron desktop releases are qualified for Ubuntu (`x86_64`, `24.04 LTS` primary qualification target; Debian derivatives using compatible GTK/X11/AppArmor user namespaces). Native Windows and macOS Electron desktop installers are not shipped (headless Node.js server/CLI compatibility is tested in CI).
+- **Maintenance Mode**: Following `v0.9.0` publication and acceptance, Workbench transitions into maintenance mode focused on bug fixes, security maintenance, and runtime compatibility.
 - **Open File Tab Action**: The `Open File...` entry in the pane `+` tab menu is currently disabled and marked `Coming soon`.
 - **Authenticated Third-Party Web Exports**: Native browser downloads (including Save As, remembered destinations, and Perplexity/GitHub `blob:` flows) are verified with deterministic synthetic fixtures; third-party site changes behind authenticated sessions may require future policy updates.
 - **WebContentsView Z-Ordering**: Native Chromium views render in Electron's native compositor; HTML menus and modals coordinate surface visibility over active web views.

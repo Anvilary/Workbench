@@ -1,8 +1,24 @@
 # Changelog
 
-All notable changes to Agent Workbench. Versions follow
+All notable changes to Anvilary Workbench (extending upstream Agent Workbench history preserved below). Versions follow
 [semantic versioning](https://semver.org); while in `0.x`, a minor version may
 change behavior.
+
+## 0.9.0 - 2026-12-07
+
+First official Anvilary Workbench release on Linux (`x86_64`), consolidating the Electron 45.2.0 native browser/split-pane experience, persistent `workbench-ptyd` terminal supervision, reversible tab closure (PR #33 / PR #35), deterministic offline CI fixtures, Destination Picker focus reconciliation (PR #34), and standalone Linux release installation.
+
+### Added
+
+- **Browser Destination Picker shortcut & focus reconciliation (PR #34 + maintainer fixes)**: `Ctrl+Shift+B` (or custom shortcut binding) opens the Browser Destination Picker over terminals, native Chromium views, editors, tab controls, split panes, and empty workspaces. Cancelling restores the valid prior focus target (`Escape`, close button, or backdrop), while passive toast notifications (`.wb-toast-item`) no longer steal focus from focused `WebContentsView` surfaces.
+- **Standalone Linux release distribution & canonical installer (`scripts/install/install.sh`)**: Publishes co-installable versioned Electron runtime `.deb` packages (`workbench-electron-45.2.0_amd64.deb`) alongside self-contained immutable user-space release payloads (`anvilary-workbench-payload-0.9.0-linux-amd64.tar.gz`), `SHA256SUMS.txt`, and `latest-linux.json` on GitHub Releases so end users do not need Git, Node.js, pnpm, Python, or a C++ toolchain.
+- **Artifact-based lifecycle updates, version reporting & safe uninstallation**: `anvi-bench update` now acquires, SHA-256-verifies, pre-validates, and stages published release payloads under the guarded `staged`/`current`/`healthy`/`previous` state machine; adds `anvi-bench --version` (`version`) and `anvi-bench uninstall` (preserving user configuration, browser profiles, and coding CLI credentials).
+- **Restricted GitHub Releases build workflow**: `.github/workflows/release-desktop.yml` builds and smoke-tests Linux release artifacts cleanly without publishing on ordinary branch pushes.
+
+### Fixed
+
+- **Deterministic offline CI spellcheck fixture**: Vendored the pinned Chromium `hunspell_dictionaries@cee14e319bb7603a1157bb4d1e216be64ee82b77` `en-US-10-2.bdic` dictionary (with upstream sources and notices) so Electron spellcheck E2E validation runs offline without contacting `chromium.googlesource.com`.
+- **Policy, licensing, and metadata alignment**: Updated `PRIVACY.md`, `SECURITY.md`, `CONTRIBUTING.md`, package descriptions, and operational documentation for accurate network disclosures and `v0.9.0` support boundaries.
 
 ## 0.8.1 - 2026-10-23
 

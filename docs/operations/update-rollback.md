@@ -27,16 +27,16 @@ Consequences:
 ## `anvi-bench update`
 
 ```sh
-anvi-bench update                 # stage the approved channel, prompt to activate in a terminal
+anvi-bench update                 # stage approved channel (GitHub Release if packaged, else origin/main), prompt to activate
 anvi-bench update --no-restart    # stage only (Makefile convenience: make update)
 anvi-bench update --restart       # stage and activate safely (Makefile convenience: make upgrade)
-anvi-bench update --ref origin/feature/x --allow-unapproved-ref   # explicit, confirmed, recorded as "unapproved"
+anvi-bench update --release       # explicitly stage latest stable GitHub Release artifact (transitions source installs cleanly)
+anvi-bench update --version v0.9.0 --no-restart   # stage a specific tagged GitHub Release
+anvi-bench update --ref origin/feature/x --allow-unapproved-ref   # source-checkout explicit ref, recorded as "unapproved"
 ```
 
-- Target: the approved channel, `origin/main` by default (`WORKBENCH_UPDATE_CHANNEL` or one line in
-  `$WORKBENCH_STATE_DIR/channel`). The branch the developer checkout tracks is never used implicitly.
-- Builds from committed objects in a detached worktree under `releases/`; never resets, checks out or
-  cleans the developer checkout (a dirty checkout is still refused, to surface uncommitted work).
+- Packaged installations (`format=binary`, set by `install.sh` or `anvi-bench update --release`) fetch `latest-linux.json`, `SHA256SUMS.txt`, and the versioned payload tarball from GitHub Releases, verify SHA-256 digests, pre-validate archive members (`binary-stage.mjs`), verify matching `/opt/workbench-electron/<version>` runtime, check `node-pty` ABI and browser data compatibility, and promote `staged` without requiring Git, pnpm, or build tools.
+- Source-checkout installations continue building from committed objects in a detached worktree under `releases/`; never resets, checks out or cleans the developer checkout (a dirty checkout is still refused, to surface uncommitted work).
 - Steps: fetch → fast-forward check against the healthy release → engines check → frozen install →
   typecheck → build → profile tests → metadata → `staged`.
 - Exclusive `flock` lock (`update.lock`): concurrent updaters are refused; the kernel releases the lock if

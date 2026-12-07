@@ -41,14 +41,7 @@ candidate reconnects and retains its live browser pages.
 
 ## Runtime installation
 
-If the pinned Electron runtime is missing or the version changes, run
-`pnpm install --frozen-lockfile` and `sh scripts/workbench/install.sh --desktop`
-from the reviewed checkout. This invokes `sudo apt-get install` for the
-versioned package, including its root-owned sandbox and AppArmor profile.
-For a new host, `--service` installs the user units; `--integrate-desktop`
-then enables them. For an existing installation with the matching runtime,
-the runtime package does not need reinstalling. `anvi-bench update` refuses to
-stage this release unless the expected runtime and helpers are present.
+`workbench-electron-<version>` packages are co-installable under `/opt/workbench-electron/<version>/` (containing the Chromium binary, SUID `chrome-sandbox`, and AppArmor `userns` profile), keeping previous versions intact for rollback even after upgrading to a newer Electron release. For packaged installations (`install.sh`), matching `.deb` runtimes are installed cleanly via `sudo apt-get` only when missing; for source checkouts, `sh scripts/workbench/install.sh --desktop` builds and installs the matching `.deb`. `anvi-bench update` and `anvi-bench rollback` refuse to stage or switch to a desktop release if its required `/opt/workbench-electron/<version>` runtime is missing or invalid.
 
 ## Profiles and rollback
 

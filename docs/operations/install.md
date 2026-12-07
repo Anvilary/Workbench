@@ -1,19 +1,19 @@
 # Install
 
-How to install Anvilary Workbench as a managed systemd user service on Linux. For the npm or Windows path, see the [root README](../../README.md). The canonical paths used below are defined in [identity migration](../architecture/identity-migration.md).
+How to install Anvilary Workbench as a managed systemd user service on Linux. Release builds come from [GitHub Releases](https://github.com/Anvilary/Workbench/releases) via `scripts/install/install.sh` (requiring no Git, Node.js, pnpm, or compiler on user hosts); source-development checkouts use `scripts/workbench/install.sh`. For the npm/headless or Windows path, see the [root README](../../README.md). The canonical paths used below are defined in [identity migration](../architecture/identity-migration.md).
 
 ## What gets installed
 
 | Component | Location |
 |---|---|
 | CLI | `~/.local/bin/anvi-bench` and the `workbench` alias |
-| Helpers (`control.mjs`, `lib.sh`, `update.sh`, `restart-helper.sh`, unit renderers) | `~/.local/lib/workbench` |
+| Helpers (`control.mjs`, `lib.sh`, `node-exec`, `binary-stage.mjs`, `update.sh`, `restart-helper.sh`, unit renderers) | `~/.local/lib/workbench` |
 | Releases and pointers | `$XDG_DATA_HOME/workbench` (default `~/.local/share/workbench`) |
 | App config and state | `$XDG_CONFIG_HOME/workbench` (default `~/.config/workbench`) |
 | Optional environment file | `$XDG_CONFIG_HOME/workbench/environment` (mode 0600) |
 | User units | `workbench.service` (backend) and `workbench-ptyd.service` (persistent PTY supervisor) |
 | Desktop entry | `workbench.desktop`, icon `workbench` |
-| Electron runtime | `/opt/workbench-electron/<version>` (root-owned package `workbench-electron`) |
+| Electron runtime | `/opt/workbench-electron/<version>` (root-owned co-installable package `workbench-electron-<ver>`) |
 
 Sources live in `scripts/workbench/`. The unit template is rendered at install time by `render-unit.sh` (and `render-ptyd-unit.sh` for the supervisor): the Node binary, the state directory and `PATH` are substituted, nothing user-specific is hard-coded. `WorkingDirectory` and `ExecStart` go through `<state>/current`, an isolated release built by `anvi-bench update`, never a developer checkout. `ExecStartPre` guards refuse to start anything without release metadata. systemd does not read interactive shell files, so the rendered `PATH` must contain every tool the agents need.
 
@@ -54,7 +54,7 @@ An enabled user unit starts at login. With lingering enabled it can also run bef
 
 ## Uninstall
 
-Warn about live terminals, then `systemctl --user disable --now workbench.service workbench-ptyd.service`. Remove only those units and run `systemctl --user daemon-reload`. Leave lingering and unrelated services alone. Removing the CLI affects only `~/.local/bin/anvi-bench`, its shims and `~/.local/lib/workbench`. Never delete agent profile homes. Keep app config backups and native provider history.
+Run `anvi-bench uninstall` (or `anvi-bench uninstall --yes --purge-releases` to also clear cached release directories). It warns about live terminals, stops and disables `workbench.service` and `workbench-ptyd.service`, removes only those unit files, `~/.local/bin/anvi-bench`, its shims, `~/.local/lib/workbench`, and user desktop launcher assets, and preserves lingering, `$XDG_CONFIG_HOME/workbench`, browser profiles (`~/.local/share/workbench-desktop`), project folders, and native coding CLI profiles. Remove the optional system Electron package separately with `sudo apt-get remove workbench-electron-*` when no longer needed.
 
 ## Related
 

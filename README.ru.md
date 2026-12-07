@@ -1,5 +1,5 @@
 > [!NOTE]
-> This localized README is a historical upstream translation and may not reflect the latest Anvilary Workbench Linux desktop installation, multi-pane browser features, or native Save As downloads. See the canonical English **[README.md](README.md)** for the latest documentation.
+> This localized README is a historical upstream translation and may not reflect Anvilary Workbench `v0.9.0`, the standalone Linux installer, artifact-based updates, or current multi-pane browser and security disclosures. See the canonical English **[README.md](README.md)** for authoritative documentation.
 
 # Anvilary Workbench
 
