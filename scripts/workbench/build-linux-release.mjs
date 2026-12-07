@@ -192,9 +192,14 @@ async function main() {
     execFileSync(
       'pnpm',
       ['--filter', '@anvilary/workbench-server', 'deploy', '--prod', '--legacy', deployDir],
-      { cwd: root, stdio: 'inherit' },
+      {
+        cwd: root,
+        env: { ...process.env, pnpm_config_node_linker: 'hoisted' },
+        stdio: 'inherit',
+      },
     );
     await rm(path.join(deployDir, 'node_modules/@anvilary'), { recursive: true, force: true });
+    await rm(path.join(deployDir, 'node_modules/.pnpm'), { recursive: true, force: true });
     await cp(path.join(deployDir, 'node_modules'), path.join(payloadDir, 'packages/server/node_modules'), {
       recursive: true,
       dereference: true,
@@ -258,10 +263,14 @@ async function main() {
       execFileSync('strip', ['--strip-unneeded', bundledNodePath], { stdio: 'ignore' });
     } catch {}
 
-    // Verify bundled Node executes cleanly and loads native node-pty from staged modules.
+    // Verify bundled Node executes cleanly and resolves staged native + ESM server dependencies.
     execFileSync(
       bundledNodePath,
-      ['-e', 'require("./packages/server/node_modules/node-pty"); console.log(process.versions.node, process.versions.modules)'],
+      [
+        '--input-type=module',
+        '-e',
+        'import { createRequire } from "node:module"; const req = createRequire(import.meta.url); req("./packages/server/node_modules/node-pty"); await import("./packages/server/node_modules/chokidar/index.js"); console.log(process.versions.node, process.versions.modules);',
+      ],
       { cwd: payloadDir, stdio: 'inherit' },
     );
 
