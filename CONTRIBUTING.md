@@ -35,7 +35,11 @@ reason.
 
 3. **The server listens only on `127.0.0.1`**, with an ephemeral port and a
    random per-start token required by both the WebSocket and every HTTP route.
-   No telemetry and no outgoing network calls at all.
+   No telemetry or background phone-home traffic is sent. Outgoing network calls
+   are limited to explicit user actions: user-opened native browser tabs,
+   Chromium spellcheck dictionary fetches when enabled, explicit release
+   downloads/updates (`install.sh`, `anvi-bench update`), and CLI tools in
+   user terminals.
 
 4. **The brand.** The product is called Anvilary Workbench. Neither the name, nor
    the logo, nor any feature carries the name of a CLI or its maker. In the

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Tipos del protocolo cliente-servidor de Agent Workbench",
+  "description": "Shared protocol types, validation helpers, and workspace contracts for Anvilary Workbench",
   "exports": {
     ".": "./src/index.ts",
     "./env": "./src/workbench-env.mjs",

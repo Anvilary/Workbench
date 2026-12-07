@@ -35,8 +35,12 @@ Only the latest published version is supported.
   the Android Keystore, the host's SSH fingerprint is pinned on the first
   connection, and unencrypted traffic is allowed only to `127.0.0.1`, the
   phone's end of the tunnel. See [`PRIVACY.md`](PRIVACY.md).
-- **No telemetry and no outgoing network calls.** The CLIs you launch talk to
-  their providers exactly as they do in a plain terminal.
+- **No telemetry or background phone-home calls.** The local backend binds only
+  to `127.0.0.1` and sends no usage data. Outgoing network connections occur
+  only for explicit user actions: websites you visit inside native Chromium
+  browser tabs, Chromium Hunspell dictionary fetches when spellcheck downloads a
+  locale dictionary, explicit `install.sh` / `anvi-bench update` release fetches,
+  and the coding CLIs you launch in terminals talking to their own providers.
 - The app **never reads, stores or forwards credentials** of any CLI, has no
   login of its own, and injects no authentication variables into the processes
   it launches.
