@@ -94,6 +94,35 @@ jobs:
             exit 1
           fi
 
+      - name: Inspect ELF binaries and native ABI compatibility
+        working-directory: dist-release
+        run: |
+          PAYLOAD=$(ls anvilary-workbench-payload-*-linux-${{ matrix.arch }}.tar.gz)
+          DEB=$(ls workbench-electron-*_${{ matrix.arch }}.deb)
+          echo "=== Target builder OS ==="
+          cat /etc/os-release
+          INSPECT=$(mktemp -d)
+          tar -xzf "$PAYLOAD" -C "$INSPECT" ./runtime/node/bin/node ./packages/server/node_modules/node-pty/build/Release/pty.node
+          echo "=== Bundled Node version & ABI ==="
+          "$INSPECT/runtime/node/bin/node" -p "({node: process.versions.node, modules: process.versions.modules, arch: process.arch})"
+          echo "=== Bundled Node NEEDED & max GLIBC/GLIBCXX ==="
+          readelf -d "$INSPECT/runtime/node/bin/node" | grep NEEDED
+          objdump -T "$INSPECT/runtime/node/bin/node" | grep -oE 'GLIBC_[0-9.]+|GLIBCXX_[0-9.]+' | sort -Vu
+          echo "=== Native pty.node NEEDED & max GLIBC/GLIBCXX ==="
+          PTY_BIN="$INSPECT/packages/server/node_modules/node-pty/build/Release/pty.node"
+          readelf -d "$PTY_BIN" | grep NEEDED
+          PTY_SYMS=$(objdump -T "$PTY_BIN" | grep -oE 'GLIBC_[0-9.]+|GLIBCXX_[0-9.]+' | sort -Vu)
+          printf '%s\n' "$PTY_SYMS"
+          MAX_GLIBC=$(printf '%s\n' "$PTY_SYMS" | awk '/^GLIBC_/{v=substr($0,7); print v}' | sort -V | tail -n 1)
+          echo "pty.node max GLIBC symbol: ${MAX_GLIBC:-none}"
+          test "$(printf '%s\n2.39\n' "${MAX_GLIBC:-2.0}" | sort -V | tail -n 1)" = "2.39" || {
+            echo "pty.node requires GLIBC_${MAX_GLIBC} > 2.39 (incompatible with Ubuntu 24.04)" >&2
+            exit 1
+          }
+          echo "=== Electron runtime .deb inspection ==="
+          dpkg-deb -I "$DEB"
+          rm -rf "$INSPECT"
+
       - name: Smoke-test system Electron .deb and isolated payload staging
         run: |
           DEB=$(ls dist-release/workbench-electron-*_${{ matrix.arch }}.deb)
@@ -101,6 +130,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends "$DEB"
           test -u /opt/workbench-electron/*/chrome-sandbox
+          echo "=== Electron binary ELF NEEDED & GLIBC ==="
+          readelf -d /opt/workbench-electron/*/electron | grep NEEDED | head -n 20
+          objdump -T /opt/workbench-electron/*/electron | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -n 10
           ISOLATED_HOME=$(mktemp -d)
           WORKBENCH_STATE_DIR="$ISOLATED_HOME/state" \
             node scripts/workbench/binary-stage.mjs --tarball "$PWD/$PAYLOAD" --release-id "20260101000000-ci0000" --state-dir "$ISOLATED_HOME/state"

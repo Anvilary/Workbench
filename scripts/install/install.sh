@@ -76,7 +76,12 @@ EOF
 
   validate_url() {
     case "$1" in
-      https://*) return 0 ;;
+      https://api.github.com/*|https://github.com/*|https://objects.githubusercontent.com/*|https://release-assets.githubusercontent.com/*|https://github-releases.githubusercontent.com/*)
+        return 0
+        ;;
+      https://*)
+        wb_i_die "Refusing untrusted HTTPS host outside GitHub Releases: $1"
+        ;;
       http://127.0.0.1:*|http://localhost:*)
         [ "$ALLOW_LOCALHOST_HTTP" = "1" ] && return 0
         wb_i_die "Refusing insecure non-HTTPS URL: $1"
@@ -120,10 +125,10 @@ EOF
   require_cmd sed
 
   os_name="${WORKBENCH_OVERRIDE_UNAME_S:-$(uname -s)}"
-  [ "$os_name" = "Linux" ] || wb_i_die "Unsupported operating system '$os_name'. Native desktop packages target Ubuntu/Debian Linux (x86_64)."
+  [ "$os_name" = "Linux" ] || wb_i_die "Unsupported operating system '$os_name'. Qualified desktop target: Ubuntu 24.04 LTS+ Linux (x86_64)."
 
   os_release="${WORKBENCH_OS_RELEASE_FILE:-/etc/os-release}"
-  [ -r "$os_release" ] || wb_i_die "Cannot detect Linux distribution ($os_release is missing). Supported target: Ubuntu/Debian Linux."
+  [ -r "$os_release" ] || wb_i_die "Cannot detect Linux distribution ($os_release is missing). Qualified target: Ubuntu 24.04 LTS+ Linux (x86_64)."
 
   distro_id=""; distro_like=""; distro_pretty=""
   while IFS='=' read -r _k _v; do
@@ -208,7 +213,9 @@ EOF
   trap 'on_install_sig' HUP INT TERM
 
   # 3. Resolve approved GitHub Release metadata.
+  printf '%s' "$GITHUB_REPO" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' || wb_i_die "Invalid repository identifier: $GITHUB_REPO"
   if [ -n "$REQUESTED_VERSION" ]; then
+    printf '%s' "$REQUESTED_VERSION" | grep -Eq '^[A-Za-z0-9._-]+$' || wb_i_die "Invalid version tag: $REQUESTED_VERSION"
     release_api_url="${GITHUB_API_BASE%/}/repos/${GITHUB_REPO}/releases/tags/${REQUESTED_VERSION}"
   else
     release_api_url="${GITHUB_API_BASE%/}/repos/${GITHUB_REPO}/releases/latest"
@@ -270,6 +277,12 @@ PY
   validate_url "$PAYLOAD_URL"
   validate_url "$SHA_URL"
   [ -z "${DEB_URL:-}" ] || validate_url "$DEB_URL"
+  printf '%s' "$PAYLOAD_NAME" | grep -Eq "^anvilary-workbench-payload-[0-9A-Za-z._-]+-linux-${ARCH}\\.tar\\.gz$" ||
+    wb_i_die "Unexpected payload asset filename: $PAYLOAD_NAME"
+  if [ -n "${DEB_NAME:-}" ]; then
+    printf '%s' "$DEB_NAME" | grep -Eq "^workbench-electron-[0-9]+\\.[0-9]+\\.[0-9]+_${ARCH}\\.deb$" ||
+      wb_i_die "Unexpected Electron .deb asset filename: $DEB_NAME"
+  fi
 
   wb_i_log "Selected release: ${RELEASE_TAG} (${PAYLOAD_NAME})"
 
@@ -319,6 +332,11 @@ PY
     --sha256 "$(lookup_sha "$PAYLOAD_NAME")" \
     --check-only >/dev/null || wb_i_die "Release archive preflight validation failed."
 
+  payload_tag=$("$staged_node" -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).tag || "")' "$inspect_dir/.workbench-release-template.json")
+  expected_deb_ev=$("$staged_node" -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).electronVersion || "")' "$inspect_dir/.workbench-release-template.json")
+  [ -z "$RELEASE_TAG" ] || [ "$payload_tag" = "$RELEASE_TAG" ] ||
+    wb_i_die "Release metadata mismatch: API tag '$RELEASE_TAG' does not match verified payload tag '$payload_tag'."
+
   # 4. Verify or install versioned Electron system runtime (.deb) BEFORE staging user payload.
   if [ "$HEADLESS" != "1" ]; then
     rm -f "$state_dir/headless" 2>/dev/null || true
@@ -332,11 +350,63 @@ PY
 
     if [ "$electron_needed" -eq 1 ]; then
       [ -n "${DEB_URL:-}" ] || wb_i_die "Required Electron runtime is missing on this host and release ${RELEASE_TAG} did not include a .deb package."
+      require_cmd dpkg-deb
       deb_path="$TMP_DIR/$DEB_NAME"
       wb_i_log "Downloading versioned Electron runtime (${DEB_NAME})..."
       curl_fetch "$DEB_URL" "$deb_path" || wb_i_die "Failed to download ${DEB_NAME}."
+      [ -f "$deb_path" ] && [ ! -L "$deb_path" ] || wb_i_die "Downloaded runtime package path is unsafe."
       verify_sha256 "$deb_path" "$DEB_NAME"
 
+      # Bind verified .deb metadata and file contents strictly to the verified payload's Electron version.
+      expected_deb_pkg="workbench-electron-$(printf '%s' "$expected_deb_ev" | tr '.' '-')"
+      actual_deb_pkg=$(dpkg-deb --field "$deb_path" Package 2>/dev/null || true)
+      actual_deb_ver=$(dpkg-deb --field "$deb_path" Version 2>/dev/null || true)
+      actual_deb_arch=$(dpkg-deb --field "$deb_path" Architecture 2>/dev/null || true)
+      [ "$actual_deb_pkg" = "$expected_deb_pkg" ] ||
+        wb_i_die "Runtime .deb package '$actual_deb_pkg' does not match expected '$expected_deb_pkg'."
+      [ "$actual_deb_ver" = "$expected_deb_ev" ] ||
+        wb_i_die "Runtime .deb version '$actual_deb_ver' does not match verified payload Electron version '$expected_deb_ev'."
+      [ "$actual_deb_arch" = "$ARCH" ] ||
+        wb_i_die "Runtime .deb architecture '$actual_deb_arch' does not match host '$ARCH'."
+
+      dpkg-deb -c "$deb_path" | awk -v ev="$expected_deb_ev" '
+        BEGIN { sandbox_ok = 0 }
+        {
+          perms = $1
+          path = $6
+          sub(/^\.\//, "", path)
+          sub(/\/$/, "", path)
+          if (substr(perms, 1, 1) ~ /[lspcbh]/) {
+            print "Disallowed non-regular/symlink entry in .deb: " path > "/dev/stderr"
+            exit 1
+          }
+          allowed = (path == "" || path == "." || path == "opt" || path == "opt/workbench-electron" ||
+            path == ("opt/workbench-electron/" ev) || index(path, "opt/workbench-electron/" ev "/") == 1 ||
+            path == "etc" || path == "etc/apparmor.d" || path == ("etc/apparmor.d/workbench-electron-" ev))
+          if (!allowed) {
+            print "Unexpected destination path inside .deb: " path > "/dev/stderr"
+            exit 1
+          }
+          if (path == ("opt/workbench-electron/" ev "/chrome-sandbox")) {
+            if (substr(perms, 1, 4) != "-rws") {
+              print "chrome-sandbox missing SUID bit: " perms > "/dev/stderr"
+              exit 1
+            }
+            sandbox_ok = 1
+          } else if (perms ~ /[sS]/) {
+            print "Unexpected setuid/setgid entry inside .deb: " path " (" perms ")" > "/dev/stderr"
+            exit 1
+          }
+        }
+        END {
+          if (sandbox_ok != 1) {
+            print "chrome-sandbox missing inside runtime .deb" > "/dev/stderr"
+            exit 1
+          }
+        }
+      ' || wb_i_die "Runtime .deb security inspection failed for ${DEB_NAME}."
+
+      verify_sha256 "$deb_path" "$DEB_NAME" >/dev/null
       if [ -n "${WORKBENCH_DEB_EXTRACT_ROOT:-}" ]; then
         wb_i_log "Extracting verified .deb into isolated test root: ${WORKBENCH_DEB_EXTRACT_ROOT}"
         mkdir -p "$WORKBENCH_DEB_EXTRACT_ROOT"
@@ -364,9 +434,13 @@ PY
     printf 'headless\n' > "$state_dir/headless"
   fi
 
-  # 5. Stage immutable user-space release unprivileged.
+  # 5. Acquire exclusive lifecycle lock before mutating user release store or helpers.
   install -d -m 700 "$state_dir" "$state_dir/releases" "$lib_dir" "${XDG_STATE_HOME:-$HOME/.local/state}/workbench/logs"
   install -d "$bin_dir"
+  if command -v flock >/dev/null 2>&1; then
+    exec 9>>"$state_dir/.update.lock"
+    flock -n 9 || wb_i_die 'Another Workbench install, update, or uninstall is already in progress.'
+  fi
 
   target_commit=$("$staged_node" -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).commit)' "$inspect_dir/.workbench-release-template.json")
   ts=$(date -u +"%Y%m%d%H%M%S")
@@ -466,6 +540,7 @@ PY
   fi
 
   if [ "$NO_START" -eq 0 ] && [ "${WORKBENCH_SKIP_SYSTEMD:-0}" != "1" ]; then
+    exec 9>&- 2>/dev/null || true
     wb_i_log "Activating and verifying Anvilary Workbench (${RELEASE_TAG})..."
     _force_arg=""
     [ "$FORCE_RESTART" -eq 1 ] && _force_arg="--force"

@@ -546,6 +546,134 @@ else
   fail "wb_cleanup_obsolete_launchers must delete only UID-owned verified Workbench shims"
 fi
 
+# ---- Test 26: binary-stage.mjs rejects duplicate archive entries and PAX linkpath injection ----
+begin "26. binary-stage.mjs rejects duplicate archive entries and PAX linkpath injection"
+td=$(make_test_dir)
+if "$node_bin" - "$script_dir/binary-stage.mjs" "$td" << 'EOF'
+const fs = require('node:fs');
+const path = require('node:path');
+const zlib = require('node:zlib');
+const { execFileSync } = require('node:child_process');
+
+const stageScript = process.argv[2];
+const outDir = process.argv[3];
+
+function makeHeader(name, size, typeFlag = '0', content = '') {
+  const hdr = Buffer.alloc(512, 0);
+  Buffer.from(name).copy(hdr, 0);
+  Buffer.from('0000644\0').copy(hdr, 100);
+  Buffer.from('0000000\0').copy(hdr, 108);
+  Buffer.from('0000000\0').copy(hdr, 116);
+  Buffer.from(size.toString(8).padStart(11, '0') + '\0').copy(hdr, 124);
+  Buffer.from('14000000000\0').copy(hdr, 136);
+  hdr.fill(0x20, 148, 156);
+  hdr[156] = typeFlag.charCodeAt(0);
+  Buffer.from('ustar\0').copy(hdr, 257);
+  Buffer.from('00').copy(hdr, 263);
+  let sum = 0;
+  for (let i = 0; i < 512; i++) sum += hdr[i];
+  Buffer.from(sum.toString(8).padStart(6, '0') + '\0 ').copy(hdr, 148);
+  const body = Buffer.alloc(Math.ceil(size / 512) * 512, 0);
+  if (content) Buffer.from(content).copy(body, 0);
+  return Buffer.concat([hdr, body]);
+}
+
+function buildTarGz(entries) {
+  return zlib.gzipSync(Buffer.concat([...entries, Buffer.alloc(1024, 0)]));
+}
+
+const dupTar = path.join(outDir, 'dup.tar.gz');
+fs.writeFileSync(dupTar, buildTarGz([
+  makeHeader('package.json', 2, '0', '{}'),
+  makeHeader('package.json', 2, '0', '{}'),
+]));
+
+const paxLine = '20 linkpath=/etc/passwd\n';
+const realLen = `${paxLine.length + (paxLine.length >= 10 ? 0 : 0)} `;
+const recBody = 'linkpath=/etc/passwd\n';
+const paxRec = `${recBody.length + String(recBody.length + 3).length + 1} ${recBody}`;
+const paxTar = path.join(outDir, 'pax.tar.gz');
+fs.writeFileSync(paxTar, buildTarGz([
+  makeHeader('PaxHeaders.0/package.json', Buffer.byteLength(paxRec), 'x', paxRec),
+  makeHeader('package.json', 2, '0', '{}'),
+]));
+
+for (const [tarFile, pattern] of [[dupTar, /Duplicate tar entry/], [paxTar, /Disallowed PAX tar header/]]) {
+  let rejected = false;
+  try {
+    execFileSync(process.execPath, [stageScript, '--tarball', tarFile, '--check-only'], { stdio: 'pipe' });
+  } catch (err) {
+    const msg = `${err.stdout || ''}${err.stderr || ''}`;
+    if (pattern.test(msg)) rejected = true;
+  }
+  if (!rejected) {
+    console.error(`Expected ${tarFile} to fail matching ${pattern}`);
+    process.exit(1);
+  }
+}
+EOF
+then
+  ok
+else
+  fail "binary-stage.mjs must reject duplicate entries and PAX linkpath attributes"
+fi
+
+# ---- Test 27: canonical install.sh rejects untrusted release URLs and asset name traversal ----
+begin "27. install.sh rejects untrusted release URLs and asset name traversal"
+td=$(make_test_dir)
+cat > "$td/api-mock" << 'EOF'
+#!/usr/bin/env node
+const http = require('node:http');
+const fs = require('node:fs');
+const portFile = process.argv[2];
+const mode = process.argv[3];
+const srv = http.createServer((req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  if (mode === 'bad-host') {
+    res.end(JSON.stringify({
+      tag_name: 'v0.9.0',
+      assets: [
+        { name: 'anvilary-workbench-payload-0.9.0-linux-amd64.tar.gz', browser_download_url: 'https://evil.example.com/payload.tar.gz' },
+        { name: 'SHA256SUMS.txt', browser_download_url: 'https://evil.example.com/SHA256SUMS.txt' }
+      ]
+    }));
+  } else {
+    res.end(JSON.stringify({
+      tag_name: 'v0.9.0',
+      assets: [
+        { name: 'anvilary-workbench-payload-../escape-linux-amd64.tar.gz', browser_download_url: 'https://github.com/Anvilary/Workbench/releases/download/v0.9.0/anvilary-workbench-payload-0.9.0-linux-amd64.tar.gz' },
+        { name: 'SHA256SUMS.txt', browser_download_url: 'https://github.com/Anvilary/Workbench/releases/download/v0.9.0/SHA256SUMS.txt' }
+      ]
+    }));
+  }
+});
+srv.listen(0, '127.0.0.1', () => fs.writeFileSync(portFile, String(srv.address().port)));
+setTimeout(() => process.exit(0), 10000).unref();
+EOF
+install_script="$repo_dir/scripts/install/install.sh"
+if (
+  for m in bad-host bad-name; do
+    pf="$td/port-$m"
+    "$node_bin" "$td/api-mock" "$pf" "$m" &
+    mpid=$!
+    i=0; while [ ! -s "$pf" ] && [ "$i" -lt 40 ]; do sleep 0.05; i=$((i+1)); done
+    port=$(cat "$pf")
+    if WORKBENCH_ALLOW_LOCALHOST_HTTP=1 WORKBENCH_GITHUB_API_BASE="http://127.0.0.1:$port" \
+       WORKBENCH_OVERRIDE_UNAME_S=Linux WORKBENCH_OVERRIDE_UNAME_M=x86_64 \
+       WORKBENCH_OS_RELEASE_FILE=/etc/os-release WORKBENCH_ALLOW_UNQUALIFIED_DISTRO=1 \
+       HOME="$td/h-$m" /bin/sh "$install_script" --dry-run >/dev/null 2>&1; then
+      kill "$mpid" 2>/dev/null || true
+      exit 1
+    fi
+    kill "$mpid" 2>/dev/null || true
+    wait "$mpid" 2>/dev/null || true
+  done
+); then
+  ok
+else
+  fail "install.sh must reject untrusted HTTPS hosts and traversal filenames"
+fi
+
 # ---- Summary ----
 printf '\n%s tests passed, %s failed.\n' "$pass" "$fail"
 [ "$fail" -eq 0 ] || exit 1

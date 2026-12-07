@@ -178,7 +178,12 @@ if [ "$update_mode" = "release" ]; then
     fetch_rel_url() {
       _u="$1"; _out="$2"
       case "$_u" in
-        https://*) _proto="=https" ;;
+        https://api.github.com/*|https://github.com/*|https://objects.githubusercontent.com/*|https://release-assets.githubusercontent.com/*|https://github-releases.githubusercontent.com/*)
+          _proto="=https"
+          ;;
+        https://*)
+          fail fetch "Refusing untrusted HTTPS host outside GitHub Releases: $_u"
+          ;;
         http://127.0.0.1:*|http://localhost:*)
           [ "$allow_http" = "1" ] || fail fetch "Refusing insecure non-HTTPS URL: $_u"
           _proto="=https,http"
@@ -190,7 +195,9 @@ if [ "$update_mode" = "release" ]; then
         -H "User-Agent: anvilary-workbench-updater/1" -o "$_out" "$_u"
     }
 
+    printf '%s' "$github_repo" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' || fail pre-check "Invalid repository identifier: $github_repo"
     if [ -n "$requested_version" ]; then
+      printf '%s' "$requested_version" | grep -Eq '^[A-Za-z0-9._-]+$' || fail pre-check "Invalid version tag: $requested_version"
       meta_api_url="${github_api%/}/repos/${github_repo}/releases/tags/${requested_version}"
     else
       meta_api_url="${github_api%/}/repos/${github_repo}/releases/latest"
@@ -224,6 +231,9 @@ if [ "$update_mode" = "release" ]; then
       console.log(`latest_url=${q(latest ? (latest.browser_download_url || latest.url) : "")}`);
     ' "$rel_json" "$rel_arch") || fail fetch 'Failed to parse GitHub Release metadata'
     eval "$parsed_meta"
+
+    printf '%s' "$payload_name" | grep -Eq "^anvilary-workbench-payload-[0-9A-Za-z._-]+-linux-${rel_arch}\\.tar\\.gz$" ||
+      fail fetch "Unexpected payload asset filename: $payload_name"
 
     sums_file="$tmp_dl_dir/SHA256SUMS.txt"
     fetch_rel_url "$sums_url" "$sums_file" || fail fetch 'Failed to download SHA256SUMS.txt'

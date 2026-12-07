@@ -157,6 +157,7 @@ case "$command_name" in
         exit 1
       fi
     fi
+    wb_lock_update 0 || { wb_ui_msg_err ERROR 'An update or install is in progress; cannot uninstall concurrently.'; exit 1; }
     if command -v systemctl >/dev/null 2>&1; then
       wb_sctl disable --now "$unit" "$ptyd_unit" >/dev/null 2>&1 || true
     fi

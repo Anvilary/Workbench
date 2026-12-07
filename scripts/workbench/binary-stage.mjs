@@ -72,15 +72,38 @@ async function sha256File(filePath) {
   return hash.digest('hex');
 }
 
+const MAX_TAR_BYTES = 768 * 1024 * 1024;
+
 function readTarStream(tarGzPath) {
   return new Promise((resolve, reject) => {
     const gunzip = createGunzip();
     const input = createReadStream(tarGzPath);
     const chunks = [];
-    input.on('error', reject);
-    gunzip.on('error', reject);
-    gunzip.on('data', (d) => chunks.push(d));
-    gunzip.on('end', () => resolve(Buffer.concat(chunks)));
+    let totalBytes = 0;
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      input.destroy();
+      gunzip.destroy();
+      reject(err);
+    };
+    input.on('error', fail);
+    gunzip.on('error', fail);
+    gunzip.on('data', (d) => {
+      totalBytes += d.length;
+      if (totalBytes > MAX_TAR_BYTES) {
+        fail(new Error(`Decompressed tar payload exceeds limit (${MAX_TAR_BYTES} bytes)`));
+        return;
+      }
+      chunks.push(d);
+    });
+    gunzip.on('end', () => {
+      if (!settled) {
+        settled = true;
+        resolve(Buffer.concat(chunks));
+      }
+    });
     input.pipe(gunzip);
   });
 }
@@ -92,9 +115,10 @@ function parseOctal(buf, start, len) {
   return parseInt(raw, 8);
 }
 
-function parsePaxPath(dataBuf) {
+function parsePaxHeaders(dataBuf) {
   const str = dataBuf.toString('utf8');
   let i = 0;
+  let paxPath = null;
   while (i < str.length) {
     const sp = str.indexOf(' ', i);
     if (sp < 0) break;
@@ -102,12 +126,17 @@ function parsePaxPath(dataBuf) {
     if (!Number.isFinite(len) || len <= 0) break;
     const rec = str.slice(sp + 1, i + len - 1);
     const eq = rec.indexOf('=');
-    if (eq > 0 && rec.slice(0, eq) === 'path') {
-      return rec.slice(eq + 1);
+    if (eq > 0) {
+      const key = rec.slice(0, eq);
+      const val = rec.slice(eq + 1);
+      if (key === 'linkpath' || key === 'size' || key.startsWith('GNU.')) {
+        throw new Error(`Disallowed PAX tar header attribute '${key}'`);
+      }
+      if (key === 'path') paxPath = val;
     }
     i += len;
   }
-  return null;
+  return paxPath;
 }
 
 function validateNormalizedEntryPath(entryName) {
@@ -143,6 +172,7 @@ async function inspectTarGzAndExtractTemplate(tarGzPath) {
   let totalUnpackedBytes = 0;
   let templateJsonText = null;
   const seenFiles = new Set();
+  const seenEntries = new Set();
 
   while (offset + 512 <= tarBuf.length) {
     const hdr = tarBuf.subarray(offset, offset + 512);
@@ -170,7 +200,10 @@ async function inspectTarGzAndExtractTemplate(tarGzPath) {
     offset += blocks;
 
     if (typeFlag === 'x' || typeFlag === 'g') {
-      const p = parsePaxPath(payload);
+      const p = parsePaxHeaders(payload);
+      if (typeFlag === 'g' && p) {
+        throw new Error('Disallowed global PAX path override in tar archive');
+      }
       if (typeFlag === 'x' && p) paxNextPath = p;
       continue;
     }
@@ -188,6 +221,10 @@ async function inspectTarGzAndExtractTemplate(tarGzPath) {
     }
 
     const relPath = validateNormalizedEntryPath(rawName);
+    if (relPath !== '.' && seenEntries.has(relPath)) {
+      throw new Error(`Duplicate tar entry refused: ${relPath}`);
+    }
+    seenEntries.add(relPath);
     if (typeFlag === '0') {
       totalUnpackedBytes += size;
       seenFiles.add(relPath);
@@ -304,7 +341,19 @@ async function main() {
       }
     }
 
-    // Syntax-check bundles and load native node-pty using the bundled ABI-matched Node binary.
+    // Syntax-check bundles and verify bundled ABI-matched Node runtime + native node-pty.
+    const nodeVerCheck = execFileSync(
+      bundledNode,
+      ['-e', 'console.log(JSON.stringify({ node: process.versions.node, modules: process.versions.modules, arch: process.arch }))'],
+      { cwd: candidateDir, encoding: 'utf8' },
+    );
+    const nodeRuntimeInfo = JSON.parse(nodeVerCheck.trim());
+    if (template.nodeVersion && nodeRuntimeInfo.node !== template.nodeVersion) {
+      throw new Error(`Bundled Node mismatch: expected ${template.nodeVersion}, got ${nodeRuntimeInfo.node}`);
+    }
+    if (template.nodeModuleVersion && nodeRuntimeInfo.modules !== template.nodeModuleVersion) {
+      throw new Error(`Bundled Node ABI mismatch: expected ${template.nodeModuleVersion}, got ${nodeRuntimeInfo.modules}`);
+    }
     for (const rel of [
       'packages/server/dist/index.mjs',
       'packages/server/dist/ptyd.mjs',

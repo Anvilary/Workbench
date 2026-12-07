@@ -314,6 +314,17 @@ The AGPL-3.0-or-later license requires corresponding source for covered distribu
 The exact source revision, build scripts, and packaging recipes for this release are published at the repository URL above.
 `,
     );
+    await writeFile(
+      path.join(payloadDir, 'runtime/node/SOURCE-AND-LICENSE.md'),
+      `# Bundled Node.js Runtime Attribution
+
+Version: v${process.versions.node}
+Module ABI: ${process.versions.modules}
+Architecture: ${debArch} (${process.arch})
+License: MIT License (Node.js contributors, V8, libuv, OpenSSL, zlib, and bundled dependencies)
+Upstream source: https://nodejs.org/dist/v${process.versions.node}/node-v${process.versions.node}.tar.gz
+`,
+    );
 
     // Minimal package.json preserving version, licensing, engines, and compatibility metadata.
     const minimalPkg = {
