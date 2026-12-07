@@ -456,4 +456,62 @@ test('capture failure and sidebar drag fail safe by hiding native views', { time
   await frames(4);
   const afterSidebarDrag = await page.evaluate(() => window.layoutHistory.at(-1));
   assert.equal(afterSidebarDrag.views.length, 1, 'Ending sidebar drag must restore native views');
+
+  // 3. Passive toast occlusion sets interactiveOverlay=false; interactive overlay sets interactiveOverlay=true;
+  //    deliberate shell input focusin sets shellFocused=true and resets on native view focus.
+  await page.evaluate(() => {
+    window.onState({ type: 'focused', id: 'view-1' });
+    window.nativeLayoutCoordinator.setFocusedTabId('view-1');
+    const toast = document.createElement('div');
+    toast.id = 'toast-1';
+    toast.className = 'wb-toast-item';
+    toast.style.cssText = 'position:absolute;left:20px;top:20px;width:160px;height:60px';
+    document.body.appendChild(toast);
+    const shellInput = document.createElement('input');
+    shellInput.id = 'shell-addr';
+    shellInput.style.cssText = 'position:absolute;left:500px;top:20px;width:120px;height:24px';
+    document.body.appendChild(shellInput);
+    window.layoutHistory = [];
+  });
+  await page.waitForFunction(() => window.pending.length === 1);
+  await page.evaluate(() => {
+    const resolve = window.pending.shift();
+    resolve({ ok: false });
+  });
+  await frames(4);
+  const duringPassiveToast = await page.evaluate(() => window.layoutHistory.at(-1));
+  assert.deepEqual(duringPassiveToast.views, [], 'Passive toast intersecting view must hide native view');
+  assert.equal(duringPassiveToast.interactiveOverlay, false, 'Passive toast must set interactiveOverlay=false');
+  assert.equal(duringPassiveToast.shellFocused, false, 'Passive toast appearance must not mark shellFocused=true');
+
+  // Deliberate shell input focus during toast marks shellFocused=true
+  await page.locator('#shell-addr').focus();
+  await frames(4);
+  const afterShellInputFocus = await page.evaluate(() => window.layoutHistory.at(-1));
+  assert.equal(afterShellInputFocus.shellFocused, true, 'Focusing non-overlay shell input must set shellFocused=true');
+
+  // Removing toast while shell input has focus keeps shellFocused=true; native focus resets it
+  await page.evaluate(() => {
+    document.getElementById('toast-1')?.remove();
+    window.layoutHistory = [];
+  });
+  await frames(4);
+  const afterToastWhileInputFocused = await page.evaluate(() => window.layoutHistory.at(-1));
+  assert.equal(afterToastWhileInputFocused.views.length, 1);
+  assert.equal(afterToastWhileInputFocused.shellFocused, true);
+
+  await page.evaluate(() => {
+    window.onState({ type: 'focused', id: 'view-1' });
+    window.overlay(true);
+    window.layoutHistory = [];
+  });
+  await page.waitForFunction(() => window.pending.length === 1);
+  await page.evaluate(() => {
+    const resolve = window.pending.shift();
+    resolve({ ok: false });
+  });
+  await frames(4);
+  const duringInteractiveDialog = await page.evaluate(() => window.layoutHistory.at(-1));
+  assert.equal(duringInteractiveDialog.interactiveOverlay, true, 'Interactive dialog must set interactiveOverlay=true');
+  assert.equal(duringInteractiveDialog.shellFocused, false, 'Native view focus must clear prior shellFocused');
 });

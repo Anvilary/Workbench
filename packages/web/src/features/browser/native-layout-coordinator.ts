@@ -23,20 +23,14 @@ export interface ClippingAncestor {
   clipsY: boolean;
 }
 
-function collectActiveOverlayRects(): OverlayRect[] {
-  const rects: OverlayRect[] = [];
-  if (document.body?.classList.contains('agency-sidebar-dragging')) {
-    rects.push({
-      left: 0,
-      top: 0,
-      right: window.innerWidth,
-      bottom: window.innerHeight,
-    });
-  }
+const INTERACTIVE_OVERLAY_SELECTOR =
+  '[role="dialog"], [role="menu"], .agency-modal-backdrop, .modal-backdrop, .agency-dropdown-menu, .context-menu, .agency-dialog, .settings-dialog, .wb-performance-panel, .wb-notification-inbox, .wb-context-menu, .wb-pane-drag-shield, .agency-sidebar-drag-shield, .agency-sidebar-drag-ghost, .wb-pane-browser-picker-overlay, .wb-browser-picker-overlay, .wb-browser-dest-picker, .wb-pane-close-overlay, .agency-anchored-dialog';
 
-  const items = document.querySelectorAll<HTMLElement>(
-    '[role="dialog"], [role="menu"], .agency-modal-backdrop, .modal-backdrop, .agency-dropdown-menu, .wb-toast-item, .context-menu, .agency-dialog, .settings-dialog, .wb-performance-panel, .wb-notification-inbox, .wb-context-menu, .wb-pane-drag-shield, .agency-sidebar-drag-shield, .agency-sidebar-drag-ghost, .wb-pane-browser-picker-overlay, .wb-browser-picker-overlay, .wb-browser-dest-picker, .wb-pane-close-overlay, .agency-anchored-dialog'
-  );
+const PASSIVE_OVERLAY_SELECTOR = '.wb-toast-item';
+
+function collectRectsForSelector(selector: string): OverlayRect[] {
+  const rects: OverlayRect[] = [];
+  const items = document.querySelectorAll<HTMLElement>(selector);
   if (items.length === 0) return rects;
 
   for (let i = 0; i < items.length; i++) {
@@ -74,6 +68,20 @@ function collectActiveOverlayRects(): OverlayRect[] {
     }
   }
   return rects;
+}
+
+function collectActiveOverlayRects(): { interactive: OverlayRect[]; passive: OverlayRect[] } {
+  const interactive = collectRectsForSelector(INTERACTIVE_OVERLAY_SELECTOR);
+  if (document.body?.classList.contains('agency-sidebar-dragging')) {
+    interactive.push({
+      left: 0,
+      top: 0,
+      right: window.innerWidth,
+      bottom: window.innerHeight,
+    });
+  }
+  const passive = collectRectsForSelector(PASSIVE_OVERLAY_SELECTOR);
+  return { interactive, passive };
 }
 
 function intersectsAnyOverlay(
@@ -127,6 +135,8 @@ class NativeLayoutCoordinator {
   private listeners: Array<[EventTarget, string, EventListener, boolean | undefined]> = [];
   private unsubscribeBridge: (() => void) | null = null;
   private focusedId: string | null = null;
+  private nativeFocusActive = false;
+  private lastShellFocusTarget: Element | null = null;
   private dprCleanup: (() => void) | null = null;
 
   private invalidateClippingCache(): void {
@@ -183,6 +193,7 @@ class NativeLayoutCoordinator {
   setFocusedTabId(id: string | null) {
     if (this.focusedId !== id) {
       this.focusedId = id;
+      this.lastShellFocusTarget = null;
       this.lastSerialized = '';
       this.schedule();
     }
@@ -194,6 +205,16 @@ class NativeLayoutCoordinator {
 
   isReady(tabId: string): boolean {
     return this.views.get(tabId)?.isReady ?? false;
+  }
+
+  hasNativeFocus(): boolean {
+    return this.nativeFocusActive;
+  }
+
+  notifyNativeShortcut(): void {
+    this.nativeFocusActive = true;
+    this.lastShellFocusTarget = null;
+    this.lastSerialized = '';
   }
 
   remeasure(): void {
@@ -338,14 +359,35 @@ class NativeLayoutCoordinator {
     this.listen(window, 'pointerup', handleEvent, true);
     this.listen(window, 'pointercancel', handleEvent, true);
     this.listen(window, 'lostpointercapture', handleEvent, true);
-    this.listen(window, 'blur', handleEvent);
+    this.listen(window, 'blur', () => {
+      this.lastShellFocusTarget = null;
+      handleEvent();
+    });
     this.listen(window, 'focus', handleEvent);
     this.listen(window, 'resize', handleEvent);
     this.listen(document, 'visibilitychange', handleEvent);
+    this.listen(document, 'focusin', (event) => {
+      const target = event.target;
+      if (!(target instanceof Element) || target === document.body || target === document.documentElement) return;
+      if (target.closest(INTERACTIVE_OVERLAY_SELECTOR)) return;
+      this.nativeFocusActive = false;
+      this.lastShellFocusTarget = target;
+      this.lastSerialized = '';
+      this.schedule();
+    }, true);
 
     this.unsubscribeBridge = bridge.subscribe((state) => {
       const entry = this.views.get(state.id ?? '');
-      if (state.type === 'focused' && entry) {
+      if (state.type === 'native-focus' && entry) {
+        this.nativeFocusActive = true;
+        this.lastShellFocusTarget = null;
+        this.lastSerialized = '';
+        this.schedule();
+      } else if (state.type === 'shell-focus') {
+        this.nativeFocusActive = false;
+      } else if (state.type === 'focused' && entry) {
+        this.nativeFocusActive = true;
+        this.lastShellFocusTarget = null;
         window.dispatchEvent(new Event('workbench:dismiss-pane-menus'));
         if (entry.nativeVisible && entry.element.isConnected && !document.hidden) entry.onFocused?.();
       } else if (state.type === 'ready' && entry) {
@@ -442,8 +484,9 @@ class NativeLayoutCoordinator {
       bounds: { x: number; y: number; width: number; height: number };
     }> = [];
 
-    const overlayRects = collectActiveOverlayRects();
+    const { interactive: interactiveOverlayRects, passive: passiveOverlayRects } = collectActiveOverlayRects();
     const paneDrag = document.querySelector('.wb-pane-drag-shield') !== null;
+    let focusedInteractiveOcclusion = false;
 
     for (const [id, reg] of this.views) {
       const el = reg.element;
@@ -503,7 +546,12 @@ class NativeLayoutCoordinator {
       }
 
       const viewBounds = { left: x, top: y, right: x + width, bottom: y + height };
-      const isIntersecting = intersectsAnyOverlay(viewBounds, overlayRects);
+      const hitsInteractive = intersectsAnyOverlay(viewBounds, interactiveOverlayRects);
+      const hitsPassive = !hitsInteractive && intersectsAnyOverlay(viewBounds, passiveOverlayRects);
+      const isIntersecting = hitsInteractive || hitsPassive;
+      if (hitsInteractive && id === this.focusedId) {
+        focusedInteractiveOcclusion = true;
+      }
       const boundsKey = `${x},${y},${width},${height}`;
 
       if (!isIntersecting) {
@@ -586,11 +634,22 @@ class NativeLayoutCoordinator {
       }
     }
 
+    const shellFocused = Boolean(
+      this.lastShellFocusTarget &&
+      this.lastShellFocusTarget.isConnected &&
+      document.activeElement === this.lastShellFocusTarget,
+    );
+    if (!shellFocused) {
+      this.lastShellFocusTarget = null;
+    }
+
     const command = {
       type: 'layout',
       views: visibleViews,
       viewport,
       focusedId: this.focusedId,
+      interactiveOverlay: focusedInteractiveOcclusion || interactiveOverlayRects.length > 0,
+      shellFocused,
     };
 
     const serialized = JSON.stringify(command);

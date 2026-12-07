@@ -719,13 +719,17 @@ export function validCommand(value, options = {}) {
     }
 
     // Multi-view layout (Feature 3)
-    const hasFocus = 'focusedId' in value;
-    const expectedKeys = hasFocus ? ['type', 'views', 'viewport', 'focusedId'] : ['type', 'views', 'viewport'];
-    if (!exact(value, expectedKeys)) return false;
+    const allowedKeys = ['type', 'views', 'viewport'];
+    if ('focusedId' in value) allowedKeys.push('focusedId');
+    if ('interactiveOverlay' in value) allowedKeys.push('interactiveOverlay');
+    if ('shellFocused' in value) allowedKeys.push('shellFocused');
+    if (!exact(value, allowedKeys)) return false;
     if (!Array.isArray(value.views) || value.views.length > 4) return false;
     if (!exact(value.viewport, ['width', 'height'])) return false;
     if (![value.viewport.width, value.viewport.height].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 32768)) return false;
-    if (hasFocus && value.focusedId !== null && (typeof value.focusedId !== 'string' || !UUID.test(value.focusedId))) return false;
+    if ('focusedId' in value && value.focusedId !== null && (typeof value.focusedId !== 'string' || !UUID.test(value.focusedId))) return false;
+    if ('interactiveOverlay' in value && typeof value.interactiveOverlay !== 'boolean') return false;
+    if ('shellFocused' in value && typeof value.shellFocused !== 'boolean') return false;
 
     const seenIds = new Set();
     const v = value.viewport;

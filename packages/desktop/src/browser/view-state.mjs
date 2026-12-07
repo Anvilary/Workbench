@@ -36,6 +36,8 @@ export function createBrowserViewState() {
     // Native clicks must not make an unchanged renderer layout look like a new focus request.
     layoutFocusedId: null,
     reportedFocusedId: null,
+    // Tracks a focused view detached due to overlay/toast occlusion so reattachment restores focus.
+    occludedFocusedViewId: null,
   };
 }
 

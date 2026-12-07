@@ -31,6 +31,11 @@ export function createBrowserViewController({
 
   const layout = createViewLayout({ win, send, state });
   const { hide, hideAll, invalidate } = layout;
+  if (typeof win?.webContents?.on === 'function') {
+    win.webContents.on('focus', () => {
+      if (!win.isDestroyed()) send({ type: 'shell-focus' });
+    });
+  }
   const navigation = createNavigationGuard({
     electron, win, send, backend, secure, isWebAuthnEnabled, webauthnPreload, state, layout,
     flushBrowserSession: (sess) => sessions.flushBrowserSession(sess),
@@ -81,6 +86,7 @@ export function createBrowserViewController({
     // making the tab permanently ineligible for eviction.
     interactionProtected.delete(id);
     clearProtectionReasons(state, id);
+    if (state.occludedFocusedViewId === id) state.occludedFocusedViewId = null;
     views.delete(id);
     urls.delete(id);
     requestedUrls.delete(id);
@@ -198,6 +204,11 @@ export function createBrowserViewController({
     view.webContents.on('before-mouse-event', (_event, mouse) => {
       if (mouse.type === 'mouseDown') reportFocus();
     });
+    view.webContents.on('focus', () => {
+      if (views.get(id) === view && !view.webContents.isDestroyed()) {
+        send({ type: 'native-focus', id });
+      }
+    });
     const committed = (_event, url, isMainFrame = true) => {
       if (!isMainFrame || views.get(id) !== view) return;
       reportNavigation(id);
@@ -270,6 +281,7 @@ export function createBrowserViewController({
       }
       const message = `${providerName} renderer stopped. Use Reload page to retry.`;
       failures.set(id, message);
+      if (state.occludedFocusedViewId === id) state.occludedFocusedViewId = null;
       if (attachedViews.has(id)) hide(id);
       send({ type: 'error', id, message });
     });
@@ -291,6 +303,7 @@ export function createBrowserViewController({
     linkOpenHistory.delete(id);
     if (state.layoutFocusedId === id) state.layoutFocusedId = null;
     if (state.reportedFocusedId === id) state.reportedFocusedId = null;
+    if (state.occludedFocusedViewId === id) state.occludedFocusedViewId = null;
     for (const [popupContents, ownerId] of [...popupOwners.entries()]) {
       if (ownerId !== id) continue;
       popupOwners.delete(popupContents);

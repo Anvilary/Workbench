@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { AgencyCliProfile, AgencyRuntimeSession, MawActivityState, RecentlyClosedTab, RuntimeSessionId, SplitDirection, BrowserFavorite, SearchEngine } from '@anvilary/workbench-shared';
 import { countLeaves, getPaneNodes, MAX_LEAVES, type LayoutPaneNode, type LayoutNode, type WorkspacePaneLayout } from '@anvilary/workbench-shared';
 import { createPortal } from 'react-dom';
@@ -9,6 +9,7 @@ import type { AgentConnection } from '../../connection/connection.js';
 import type { WorkspaceTab } from '../workspaces/workspace-model.js';
 import { EditorPaneView } from '../editor/EditorPaneView.js';
 import { NativeBrowserView } from '../browser/NativeBrowserView.js';
+import { nativeLayoutCoordinator } from '../browser/native-layout-coordinator.js';
 import type { useWorkbenchStore } from '../workspaces/useWorkbenchStore.js';
 import { PaneHeader } from './PaneHeader.js';
 import { SplitDivider } from './SplitDivider.js';
@@ -17,6 +18,7 @@ import { BrowserDestinationPicker } from '../browser/BrowserDestinationPicker.js
 import { useTabDragPreview } from './tab-drag-store.js';
 import { ModalDialog } from '../../shared/ui/ModalDialog.js';
 import { DEFAULT_BROWSER_FAVORITES, getSearchEngine, type WebTabProvider } from '@anvilary/workbench-shared';
+import { hasBlockingShortcutOverlay } from '@anvilary/workbench-shared/shortcuts';
 
 function PaneBody({
   paneId,
@@ -87,6 +89,8 @@ interface Props {
   onSelectBrowserOther?: (paneId: string) => void;
   favicons?: Record<string, string>;
   onCreateBrowserTab?: (paneId: string, options: { url: string; title?: string; provider?: WebTabProvider }) => void;
+  browserPickerPaneId?: string | null;
+  onBrowserPickerPaneChange?: (paneId: string | null) => void;
   activeWorkspace?: boolean;
 }
 
@@ -172,6 +176,119 @@ function PaneLeaf(props: Props & {
     .map((id) => tabs.find((tab) => tab.id === id))
     .filter((tab): tab is WorkspaceTab => tab !== undefined);
   const [confirmingClosePane, setConfirmingClosePane] = useState<{ centerOn: Element | null } | null>(null);
+  const pickerReturnTargetRef = useRef<{
+    element: HTMLElement | null;
+    tabId: string | null;
+    tabKind: WorkspaceTab['kind'] | null;
+    openedFromMenu: boolean;
+  } | null>(null);
+  const pickerCloseReasonRef = useRef<'cancel' | 'confirm' | null>(null);
+  const wasPickerOpenRef = useRef(false);
+
+  const handleCancelBrowserPicker = useCallback(() => {
+    pickerCloseReasonRef.current = 'cancel';
+    props.onCloseBrowserPicker?.();
+  }, [props.onCloseBrowserPicker]);
+
+  const handleConfirmBrowserPicker = useCallback((dest: { url: string; title: string; provider?: WebTabProvider }) => {
+    pickerCloseReasonRef.current = 'confirm';
+    pickerReturnTargetRef.current = null;
+    props.onCloseBrowserPicker?.();
+    if (props.onCreateBrowserTab) {
+      props.onCreateBrowserTab(node.id, dest);
+    } else if (props.onSelectBrowserFavorite && dest.url) {
+      props.onSelectBrowserFavorite(node.id, { id: 'dest', title: dest.title, url: dest.url });
+    } else {
+      onAddWebTabClick(node.id);
+    }
+  }, [props.onCloseBrowserPicker, props.onCreateBrowserTab, props.onSelectBrowserFavorite, node.id, onAddWebTabClick]);
+
+  useLayoutEffect(() => {
+    const isOpen = Boolean(props.browserPickerOpen);
+    const wasOpen = wasPickerOpenRef.current;
+    wasPickerOpenRef.current = isOpen;
+
+    if (!wasOpen && isOpen) {
+      pickerCloseReasonRef.current = null;
+      const docHasFocus =
+        (typeof document.hasFocus === 'function' ? document.hasFocus() : true) &&
+        !nativeLayoutCoordinator.hasNativeFocus();
+      const activeEl = docHasFocus && document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const openedFromMenu = Boolean(activeEl?.closest('[role="menu"]'));
+      const validEl =
+        activeEl &&
+        activeEl !== document.body &&
+        activeEl !== document.documentElement &&
+        !openedFromMenu &&
+        !activeEl.closest('.wb-pane-browser-picker-overlay')
+          ? activeEl
+          : null;
+      pickerReturnTargetRef.current = {
+        element: validEl,
+        tabId: node.selectedTabId ?? null,
+        tabKind: selectedTab?.kind ?? null,
+        openedFromMenu,
+      };
+      return;
+    }
+
+    if (wasOpen && !isOpen) {
+      const reason = pickerCloseReasonRef.current;
+      pickerCloseReasonRef.current = null;
+      const target = pickerReturnTargetRef.current;
+      pickerReturnTargetRef.current = null;
+
+      if (reason !== 'cancel') return;
+      if (props.activeWorkspace === false || props.layout.focusedPaneId !== node.id) return;
+      if (hasBlockingShortcutOverlay()) return;
+
+      const currentActive = document.activeElement;
+      if (
+        currentActive &&
+        currentActive !== document.body &&
+        currentActive !== document.documentElement &&
+        currentActive !== containerRef.current &&
+        currentActive.isConnected
+      ) {
+        return;
+      }
+
+      const currentTabId = node.selectedTabId ?? null;
+      if (!target || target.tabId !== currentTabId) {
+        // The tab closed or switched while the picker was open; avoid focusing stale elements.
+        return;
+      }
+
+      const el = target.element;
+      if (
+        el &&
+        el.isConnected &&
+        !el.closest('[hidden]') &&
+        !(el as HTMLButtonElement).disabled
+      ) {
+        el.focus({ preventScroll: true });
+        return;
+      }
+
+      if (target.openedFromMenu) {
+        const addBtn = containerRef.current?.querySelector<HTMLElement>('.wb-pane-add-tab:not(:disabled)');
+        if (addBtn && addBtn.isConnected && !addBtn.closest('[hidden]')) {
+          addBtn.focus({ preventScroll: true });
+          return;
+        }
+      }
+
+      if (target.tabKind === 'native' && currentTabId) {
+        const holder = containerRef.current?.querySelector<HTMLElement>(
+          `.wb-session-holder[data-tab-id="${CSS.escape(currentTabId)}"]:not([hidden])`,
+        );
+        const xtermTextarea = holder?.querySelector<HTMLElement>('.xterm-helper-textarea');
+        if (xtermTextarea && xtermTextarea.isConnected) {
+          xtermTextarea.focus({ preventScroll: true });
+        }
+      }
+    }
+  }, [props.browserPickerOpen, props.activeWorkspace, props.layout.focusedPaneId, node.id, node.selectedTabId, selectedTab?.kind]);
 
   const handleRequestClosePane = useCallback(() => {
     if (!canClose) return;
@@ -377,9 +494,12 @@ function PaneLeaf(props: Props & {
             role="dialog"
             aria-modal="true"
             aria-label={t('agency.browser.pickerTitle')}
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) e.preventDefault();
+            }}
             onClick={(e) => {
               if (e.target === e.currentTarget) {
-                props.onCloseBrowserPicker?.();
+                handleCancelBrowserPicker();
               }
             }}
           >
@@ -389,17 +509,8 @@ function PaneLeaf(props: Props & {
                 searchEngine={props.searchEngine ?? getSearchEngine()}
                 searchEngines={props.searchEngines}
                 favicons={props.favicons}
-                onConfirm={(dest) => {
-                  props.onCloseBrowserPicker?.();
-                  if (props.onCreateBrowserTab) {
-                    props.onCreateBrowserTab(node.id, dest);
-                  } else if (props.onSelectBrowserFavorite && dest.url) {
-                    props.onSelectBrowserFavorite(node.id, { id: 'dest', title: dest.title, url: dest.url });
-                  } else {
-                    onAddWebTabClick(node.id);
-                  }
-                }}
-                onCancel={props.onCloseBrowserPicker}
+                onConfirm={handleConfirmBrowserPicker}
+                onCancel={handleCancelBrowserPicker}
               />
             </div>
           </div>
@@ -490,7 +601,21 @@ function SplitStructure(props: Props & { holders: Map<string, HTMLDivElement> })
 
 /** Stable portal containers keep pane contents mounted when leaves exchange tree positions. */
 export function SplitPaneTree(props: Props): JSX.Element {
-  const [browserPickerPaneId, setBrowserPickerPaneId] = useState<string | null>(null);
+  const [internalBrowserPickerPaneId, setInternalBrowserPickerPaneId] = useState<string | null>(null);
+  const isControlledBrowserPicker = props.onBrowserPickerPaneChange !== undefined;
+  const browserPickerPaneId = isControlledBrowserPicker
+    ? (props.browserPickerPaneId ?? null)
+    : internalBrowserPickerPaneId;
+  const setBrowserPickerPaneId = useCallback(
+    (paneId: string | null) => {
+      if (isControlledBrowserPicker) {
+        props.onBrowserPickerPaneChange?.(paneId);
+      } else {
+        setInternalBrowserPickerPaneId(paneId);
+      }
+    },
+    [isControlledBrowserPicker, props.onBrowserPickerPaneChange],
+  );
   const holders = useRef(new Map<string, HTMLDivElement>());
   const panes = getPaneNodes(props.node);
   for (const pane of panes) {
@@ -511,7 +636,7 @@ export function SplitPaneTree(props: Props): JSX.Element {
   const handleAddWebTabClick = useCallback((paneId: string) => {
     setBrowserPickerPaneId(paneId);
     props.onAddWebTabClick?.(paneId);
-  }, [props.onAddWebTabClick]);
+  }, [props.onAddWebTabClick, setBrowserPickerPaneId]);
 
   return <>
     <SplitStructure {...props} onAddWebTabClick={handleAddWebTabClick} holders={holders.current} />
@@ -521,7 +646,10 @@ export function SplitPaneTree(props: Props): JSX.Element {
         onAddWebTabClick={handleAddWebTabClick}
         node={pane}
         browserPickerOpen={browserPickerPaneId === pane.id}
-        onOpenBrowserPicker={() => setBrowserPickerPaneId(pane.id)}
+        onOpenBrowserPicker={() => {
+          setBrowserPickerPaneId(pane.id);
+          props.onAddWebTabClick?.(pane.id);
+        }}
         onCloseBrowserPicker={() => setBrowserPickerPaneId(null)}
       />,
       holders.current.get(pane.id)!,

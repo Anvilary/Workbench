@@ -53,21 +53,38 @@ export function createViewLayout({ win, send, state }) {
     const focusedId = 'focusedId' in command ? command.focusedId : command.id ?? null;
     if (focusedId) lastAccessedAt.set(focusedId, Date.now());
     const focusChanged = focusedId !== state.layoutFocusedId;
+    const interactiveOverlay = command.interactiveOverlay !== false;
+    const shellFocused = command.shellFocused === true;
     state.layoutFocusedId = focusedId;
     if (focusChanged) state.reportedFocusedId = focusedId;
+    if (focusChanged || shellFocused) {
+      state.occludedFocusedViewId = null;
+    }
     const targetViews = Array.isArray(command.views)
       ? command.views
       : (command.id && command.bounds ? [{ id: command.id, bounds: command.bounds }] : []);
+    const targetIds = new Set(targetViews.map(v => v.id));
 
     for (const item of targetViews) {
       lastAccessedAt.set(item.id, Date.now());
     }
 
-    const hadFocusedChild = focusChanged && [...attachedViews.values()].some(
-      (v) => !v.webContents.isDestroyed() && typeof v.webContents.isFocused === 'function' && v.webContents.isFocused(),
+    const focusedChildEntry = [...attachedViews.entries()].find(
+      ([, v]) => !v.webContents.isDestroyed() && typeof v.webContents.isFocused === 'function' && v.webContents.isFocused(),
     );
+    const focusedChildId = focusedChildEntry?.[0] ?? null;
+    const childDetaching = focusedChildId !== null && !targetIds.has(focusedChildId);
+    if (childDetaching && !focusChanged && focusedChildId === focusedId && !shellFocused) {
+      state.occludedFocusedViewId = focusedChildId;
+    }
+
+    // Only transfer focus back to the main window on an intentional focus change or
+    // interactive overlay; passive occlusion (such as a toast) must not steal focus.
+    const shouldRestoreWindowFocus =
+      focusedChildId !== null &&
+      (focusChanged || (childDetaching && interactiveOverlay));
     const restoreWindowFocus = () => {
-      if (hadFocusedChild && windowPresenting() && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed() && typeof win.webContents.focus === 'function') {
+      if (shouldRestoreWindowFocus && windowPresenting() && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed() && typeof win.webContents.focus === 'function') {
         win.webContents.focus();
       }
     };
@@ -83,7 +100,6 @@ export function createViewLayout({ win, send, state }) {
 
     const contentSize = win.getContentSize();
     const zoom = win.webContents.getZoomFactor();
-    const targetIds = new Set(targetViews.map(v => v.id));
 
     // 1. Detach views no longer visible
     for (const [attachedId, attachedView] of [...attachedViews.entries()]) {
@@ -98,6 +114,7 @@ export function createViewLayout({ win, send, state }) {
     }
 
     // 2. Attach and update bounds for visible views
+    const reattachedIds = new Set();
     for (const item of targetViews) {
       const view = views.get(item.id);
       if (!view || view.webContents.isDestroyed()) continue;
@@ -109,6 +126,7 @@ export function createViewLayout({ win, send, state }) {
       if (!wasAttached) {
         win.contentView.addChildView(view);
         attachedViews.set(item.id, view);
+        reattachedIds.add(item.id);
       }
 
       view.setBounds(bounds);
@@ -119,12 +137,20 @@ export function createViewLayout({ win, send, state }) {
       }
     }
 
-    // Geometry updates and overlay restoration must preserve focus in Workbench controls.
+    // Geometry updates must preserve focus; reattaching an occluded view restores its focus
+    // unless the user moved to another target or focused a shell control.
     if (focusedId && attachedViews.has(focusedId)) {
       const focusedView = attachedViews.get(focusedId);
+      const restoreOccludedFocus =
+        reattachedIds.has(focusedId) &&
+        state.occludedFocusedViewId === focusedId &&
+        !shellFocused;
+      if (restoreOccludedFocus) {
+        state.occludedFocusedViewId = null;
+      }
       if (focusedView && !focusedView.webContents.isDestroyed()) {
         try { focusedView.webContents.invalidate(); } catch {}
-        if (focusChanged && !focusedView.webContents.isFocused()) {
+        if ((focusChanged || restoreOccludedFocus) && !focusedView.webContents.isFocused()) {
           focusedView.webContents.focus();
         }
       }
