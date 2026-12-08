@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Servidor local de Agent Workbench: sirve la UI y hospeda las pty",
+  "description": "Anvilary Workbench local loopback server, API, and persistent PTY supervisor",
   "scripts": {
     "dev": "tsx src/index.ts",
     "start": "tsx src/index.ts --prod",

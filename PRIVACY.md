@@ -10,9 +10,17 @@ maintainers receive any data from you.
 
 ## Where your data goes
 
-- **The app on your computer** makes no network calls of its own. The CLIs it
-  launches talk to their model providers exactly as they do in a plain
-  terminal; that is between you and each provider, under their terms.
+- **The app on your computer** runs its local backend exclusively on
+  loopback (`127.0.0.1`) with zero telemetry, analytics, or background phone-home
+  requests. Outgoing network connections from the workstation occur only for
+  explicit user actions:
+  - Websites, search engines, or AI web tools you open inside native Chromium
+    browser tabs (`WebContentsView`), plus favicons/spellcheck dictionaries
+    fetched by Chromium when spellchecking is enabled.
+  - Explicit installer or update invocations (`install.sh`, `anvi-bench update`)
+    downloading release artifacts or metadata from the configured release source.
+  - The coding CLIs you launch inside terminals, which talk to their model
+    providers directly under their own terms.
 - **The Android app talks only to your own computer**, through an SSH tunnel
   on your network. It connects to no other server. The interface it shows is
   served by your computer, and what you type in it goes to your computer. A

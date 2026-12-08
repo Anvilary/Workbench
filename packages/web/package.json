@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Interfaz de Agent Workbench",
+  "description": "Anvilary Workbench desktop and browser frontend interface",
   "scripts": {
     "build": "vite build",
     "test:unit": "node ../../scripts/run-isolated-tests.mjs --import tsx --test \"tests/unit/**/*.test.{mjs,ts}\"",

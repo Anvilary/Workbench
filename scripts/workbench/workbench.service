@@ -4,8 +4,8 @@
 Description=Anvilary Workbench
 # Start workbench-ptyd.service if not already running so the persistent supervisor is available.
 # Restarting workbench.service does NOT stop workbench-ptyd.service (no PartOf=).
-Wants=workbench-ptyd.service
-After=network.target workbench-ptyd.service
+Wants=@PTYD_UNIT@
+After=network.target @PTYD_UNIT@
 StartLimitIntervalSec=120
 StartLimitBurst=3
 

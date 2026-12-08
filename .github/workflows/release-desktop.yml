@@ -1,0 +1,122 @@
+name: Release Linux Distribution
+
+# Restricted release build and packaging pipeline for Anvilary Workbench.
+# Completely separate from npm publication (.github/workflows/publish.yml) and never runs on
+# ordinary branch pushes.
+#
+# Manual qualification builds only.
+# Publish the exact qualified artifacts separately after owner approval.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+    with:
+      run_heavy: true
+
+  build-linux-release:
+    name: Build & Verify Linux Release Artifacts (${{ matrix.arch }})
+    needs: ci
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: Run privacy gate on tracked source
+        run: node .github/scripts/privacy-gate.mjs all
+
+      - name: Establish exact release source identity
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          PKG=$(node -p "require('./package.json').version")
+          echo "RELEASE_TAG=v${PKG}" >> "$GITHUB_ENV"
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build reproducible Linux release artifacts
+        run: node scripts/workbench/build-linux-release.mjs dist-release --repo "${{ github.repository }}" --tag "$RELEASE_TAG"
+
+      - name: Verify SHA-256 digests and archive contents
+        working-directory: dist-release
+        run: |
+          sha256sum -c SHA256SUMS.txt
+          PAYLOAD=$(ls anvilary-workbench-payload-*-linux-${{ matrix.arch }}.tar.gz)
+          node ../scripts/workbench/binary-stage.mjs --tarball "$PAYLOAD" --check-only
+          # Confirm zero personal home paths or development test trees inside payload
+          if tar -tzf "$PAYLOAD" | grep -Eq '(/home/|/Users/|/tests/|fixtures/spellcheck)'; then
+            echo "Unexpected development or private path inside payload archive" >&2
+            exit 1
+          fi
+
+      - name: Inspect ELF binaries and native ABI compatibility
+        working-directory: dist-release
+        run: |
+          PAYLOAD=$(ls anvilary-workbench-payload-*-linux-${{ matrix.arch }}.tar.gz)
+          DEB=$(ls workbench-electron-*_${{ matrix.arch }}.deb)
+          echo "=== Target builder OS ==="
+          cat /etc/os-release
+          INSPECT=$(mktemp -d)
+          tar -xzf "$PAYLOAD" -C "$INSPECT" ./runtime/node/bin/node ./packages/server/node_modules/node-pty/build/Release/pty.node
+          echo "=== Bundled Node version & ABI ==="
+          "$INSPECT/runtime/node/bin/node" -p "({node: process.versions.node, modules: process.versions.modules, arch: process.arch})"
+          echo "=== Bundled Node NEEDED & max GLIBC/GLIBCXX ==="
+          readelf -d "$INSPECT/runtime/node/bin/node" | grep NEEDED
+          objdump -T "$INSPECT/runtime/node/bin/node" | grep -oE 'GLIBC_[0-9.]+|GLIBCXX_[0-9.]+' | sort -Vu
+          echo "=== Native pty.node NEEDED & max GLIBC/GLIBCXX ==="
+          PTY_BIN="$INSPECT/packages/server/node_modules/node-pty/build/Release/pty.node"
+          readelf -d "$PTY_BIN" | grep NEEDED
+          PTY_SYMS=$(objdump -T "$PTY_BIN" | grep -oE 'GLIBC_[0-9.]+|GLIBCXX_[0-9.]+' | sort -Vu)
+          printf '%s\n' "$PTY_SYMS"
+          MAX_GLIBC=$(printf '%s\n' "$PTY_SYMS" | awk '/^GLIBC_/{v=substr($0,7); print v}' | sort -V | tail -n 1)
+          echo "pty.node max GLIBC symbol: ${MAX_GLIBC:-none}"
+          test "$(printf '%s\n2.39\n' "${MAX_GLIBC:-2.0}" | sort -V | tail -n 1)" = "2.39" || {
+            echo "pty.node requires GLIBC_${MAX_GLIBC} > 2.39 (incompatible with Ubuntu 24.04)" >&2
+            exit 1
+          }
+          echo "=== Electron runtime .deb inspection ==="
+          dpkg-deb -I "$DEB"
+          rm -rf "$INSPECT"
+
+      - name: Smoke-test system Electron .deb and isolated payload staging
+        run: |
+          DEB=$(ls dist-release/workbench-electron-*_${{ matrix.arch }}.deb)
+          PAYLOAD=$(ls dist-release/anvilary-workbench-payload-*-linux-${{ matrix.arch }}.tar.gz)
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "$DEB"
+          test -u /opt/workbench-electron/*/chrome-sandbox
+          echo "=== Electron binary ELF NEEDED & GLIBC ==="
+          readelf -d /opt/workbench-electron/*/electron | grep NEEDED | head -n 20
+          objdump -T /opt/workbench-electron/*/electron | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -n 10
+          ISOLATED_HOME=$(mktemp -d)
+          WORKBENCH_STATE_DIR="$ISOLATED_HOME/state" \
+            node scripts/workbench/binary-stage.mjs --tarball "$PWD/$PAYLOAD" --release-id "$(date -u +%Y%m%d%H%M%S)-$(git rev-parse --short=12 HEAD)" --state-dir "$ISOLATED_HOME/state"
+          rm -rf "$ISOLATED_HOME"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-release-${{ matrix.arch }}
+          path: dist-release/*

@@ -40,9 +40,16 @@ wb_resolve_node() {
 
   _candidates=""
 
+  if [ -n "${state_dir:-}" ] && [ -x "$state_dir/current/runtime/node/bin/node" ]; then
+    _candidates="$_candidates $state_dir/current/runtime/node/bin/node"
+  fi
+
   if [ -n "${state_dir:-}" ] && [ -f "$state_dir/node_path" ]; then
     _saved=$(cat "$state_dir/node_path" 2>/dev/null | tr -d '[:space:]')
-    [ -n "$_saved" ] && [ -x "$_saved" ] && _candidates="$_candidates $_saved"
+    case "$_saved" in
+      */node-exec) ;;
+      *) [ -n "$_saved" ] && [ -x "$_saved" ] && _candidates="$_candidates $_saved" ;;
+    esac
   fi
 
   [ -n "${NVM_BIN:-}" ] && [ -x "$NVM_BIN/node" ] && _candidates="$_candidates $NVM_BIN/node"
@@ -174,7 +181,10 @@ wb_init_paths() {
     fi
     export WORKBENCH_NODE_BIN="$node_bin"
     if [ -d "$state_dir" ] && [ -w "$state_dir" ]; then
-      printf '%s\n' "$node_bin" > "$state_dir/node_path" 2>/dev/null || true
+      case "$node_bin" in
+        "$releases_dir"/*/runtime/node/bin/node|*/node-exec) ;;
+        *) printf '%s\n' "$node_bin" > "$state_dir/node_path" 2>/dev/null || true ;;
+      esac
     fi
   fi
 }
@@ -245,10 +255,38 @@ wb_valid_release_name() {
   printf '%s' "$1" | grep -Eq '^[0-9]{14}-[0-9a-f]{4,40}(-[0-9]+)?$'
 }
 
+# Helper selecting an available node executable for a given release directory.
+wb_release_node() {
+  if [ -x "${1:-}/runtime/node/bin/node" ] && "${1}/runtime/node/bin/node" -v >/dev/null 2>&1; then
+    printf '%s' "$1/runtime/node/bin/node"
+  elif [ -n "${1:-}" ] && [ -f "$1/packages/server/src/index.ts" ] && [ -n "${state_dir:-}" ] && [ -f "$state_dir/node_path" ]; then
+    _rn_saved=$(head -n 1 "$state_dir/node_path" 2>/dev/null | tr -d '[:space:]')
+    if [ -n "${WORKBENCH_NODE_BIN:-}" ] && [ -x "$WORKBENCH_NODE_BIN" ]; then
+      case "$WORKBENCH_NODE_BIN" in
+        "${releases_dir:-$state_dir/releases}"/*/runtime/node/bin/node)
+          if [ -n "$_rn_saved" ] && [ -x "$_rn_saved" ]; then
+            printf '%s' "$_rn_saved"
+            return 0
+          fi
+          ;;
+      esac
+      printf '%s' "$WORKBENCH_NODE_BIN"
+    elif [ -n "$_rn_saved" ] && [ -x "$_rn_saved" ]; then
+      printf '%s' "$_rn_saved"
+    else
+      printf '%s' "${node_bin:-}"
+    fi
+  else
+    printf '%s' "${node_bin:-}"
+  fi
+}
+
 # wb_release_id DIR -> prints releaseId from DIR/.workbench-release-meta.json (empty on any problem).
 wb_release_id() {
   [ -f "$1/.workbench-release-meta.json" ] || return 0
-  "$node_bin" -e '
+  _rn=$(wb_release_node "$1")
+  [ -n "$_rn" ] && [ -x "$_rn" ] || return 0
+  "$_rn" -e '
     try { const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
           if (typeof m.releaseId === "string") process.stdout.write(m.releaseId); } catch {}
   ' "$1/.workbench-release-meta.json" 2>/dev/null || true
@@ -256,17 +294,30 @@ wb_release_id() {
 
 wb_release_commit() {
   [ -f "$1/.workbench-release-meta.json" ] || return 0
-  "$node_bin" -e '
+  _rn=$(wb_release_node "$1")
+  [ -n "$_rn" ] && [ -x "$_rn" ] || return 0
+  "$_rn" -e '
     try { const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
           if (typeof m.commit === "string") process.stdout.write(m.commit); } catch {}
+  ' "$1/.workbench-release-meta.json" 2>/dev/null || true
+}
+
+wb_release_format() {
+  [ -f "$1/.workbench-release-meta.json" ] || return 0
+  _rn=$(wb_release_node "$1")
+  [ -n "$_rn" ] && [ -x "$_rn" ] || return 0
+  "$_rn" -e '
+    try { const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+          if (typeof m.format === "string") process.stdout.write(m.format); } catch {}
   ' "$1/.workbench-release-meta.json" 2>/dev/null || true
 }
 
 # Checks if release declares supervisor in metadata or schema >= 2
 wb_release_is_nextgen() {
   [ -f "$1/.workbench-release-meta.json" ] || return 1
-  [ -n "$node_bin" ] || return 1
-  "$node_bin" -e '
+  _rn=$(wb_release_node "$1")
+  [ -n "$_rn" ] && [ -x "$_rn" ] || return 1
+  "$_rn" -e '
     try {
       const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
       process.exit((m.supervisor === true || Number(m.schema) >= 2) ? 0 : 1);
@@ -276,8 +327,8 @@ wb_release_is_nextgen() {
 
 # A usable release: a real (non-symlink) directory directly inside releases_dir, named like a release,
 # finished (no candidate marker), whose metadata names itself, with the service entry points present.
-# Next-generation releases require the server bundle and standalone supervisor.
-# Historical legacy releases (which predate the supervisor contract) remain valid rollback targets.
+# Binary payload releases contain prebuilt server/web/desktop bundles, node-pty, and bundled Node runtime.
+# Source releases retain server TypeScript entry points and tsx loader alongside next-gen dist bundles.
 wb_valid_release() {
   _d="$1"
   [ -n "$_d" ] && [ -d "$_d" ] && [ ! -L "$_d" ] || return 1
@@ -288,6 +339,15 @@ wb_valid_release() {
   wb_valid_release_name "$_name" || return 1
   [ ! -e "$_dp/.workbench-candidate" ] || return 1
   [ "$(wb_release_id "$_dp")" = "$_name" ] || return 1
+  if [ "$(wb_release_format "$_dp")" = "binary" ]; then
+    [ -x "$_dp/runtime/node/bin/node" ] || return 1
+    [ -f "$_dp/packages/server/dist/index.mjs" ] || return 1
+    [ -f "$_dp/packages/server/dist/ptyd.mjs" ] || return 1
+    [ -f "$_dp/packages/server/dist/terminal-state.mjs" ] || return 1
+    [ -d "$_dp/packages/server/node_modules/node-pty" ] || return 1
+    [ -f "$_dp/packages/web/dist/index.html" ] || return 1
+    return 0
+  fi
   [ -f "$_dp/packages/server/src/index.ts" ] && [ -f "$_dp/packages/server/src/workbench-host.ts" ] || return 1
   [ -e "$_dp/packages/server/node_modules/tsx/dist/loader.mjs" ] || return 1
   if wb_release_is_nextgen "$_dp"; then
@@ -422,6 +482,146 @@ wb_refresh_desktop_assets_if_enabled() {
   _data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
   [ -f "$_data_home/applications/workbench.desktop" ] || return 0
   wb_refresh_desktop_assets "${1:-}"
+}
+
+wb_install_atomic() {
+  _src="$1"
+  _dst="$2"
+  _mode="$3"
+  _dst_dir=$(dirname -- "$_dst")
+  install -d "$_dst_dir"
+  _tmp="$_dst_dir/.$(basename -- "$_dst").tmp.$$"
+  rm -f -- "$_tmp"
+  install -m "$_mode" "$_src" "$_tmp" && mv -f -- "$_tmp" "$_dst"
+}
+
+wb_write_atomic() {
+  _val="$1"
+  _dst="$2"
+  _mode="${3:-644}"
+  _dst_dir=$(dirname -- "$_dst")
+  install -d "$_dst_dir"
+  _tmp="$_dst_dir/.$(basename -- "$_dst").tmp.$$"
+  rm -f -- "$_tmp"
+  printf '%s' "$_val" > "$_tmp" && chmod "$_mode" "$_tmp" && mv -f -- "$_tmp" "$_dst"
+}
+
+# Sync installed CLI, lifecycle helpers, and runtime version metadata from a verified release.
+# Preserves backward compatibility for mock releases without scripts/workbench/ and for older
+# pre-v0.9.0 source rollbacks (only updating desktop-runtime-version in that case).
+wb_sync_release_helpers() {
+  _rel="${1:-}"
+  _preserve_desktop_ver="${2:-0}"
+  [ -n "$_rel" ] && [ -d "$_rel" ] || return 0
+  _scripts="$_rel/scripts/workbench"
+  [ -f "$_scripts/lib.sh" ] && [ -f "$_scripts/restart-helper.sh" ] || return 0
+
+  _lib_dir="${WORKBENCH_LIB_DIR:-${MAW_LIB_DIR:-$HOME/.local/lib/workbench}}"
+  _bin_dir="${WORKBENCH_BIN_DIR:-${MAW_BIN_DIR:-$HOME/.local/bin}}"
+  [ -d "$_lib_dir" ] || [ "${WORKBENCH_SYNC_HELPERS:-0}" = "1" ] || return 0
+
+  if ! grep -Fq 'wb_sync_release_helpers' "$_scripts/lib.sh" 2>/dev/null; then
+    if [ "$_preserve_desktop_ver" != "1" ] && [ -f "$_rel/packages/desktop/package.json" ]; then
+      _rn=$(wb_release_node "$_rel")
+      if [ -n "$_rn" ] && [ -x "$_rn" ]; then
+        _ev=$("$_rn" -e 'try{const p=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(p.devDependencies?.electron||"")}catch{}' "$_rel/packages/desktop/package.json" 2>/dev/null || true)
+        [ -z "$_ev" ] || wb_write_atomic "$_ev" "$_lib_dir/desktop-runtime-version" 644
+      fi
+    fi
+    return 0
+  fi
+
+  install -d -m 700 "$_lib_dir"
+  for _f in lib.sh control.mjs service-readiness.mjs desktop-runtime.mjs desktop-launch.mjs binary-stage.mjs workbench.service migrate-identity.mjs migrate-config.mjs; do
+    [ -f "$_scripts/$_f" ] || continue
+    wb_install_atomic "$_scripts/$_f" "$_lib_dir/$_f" 644
+  done
+  if [ -f "$_rel/packages/shared/src/workbench-env.mjs" ]; then
+    wb_install_atomic "$_rel/packages/shared/src/workbench-env.mjs" "$_lib_dir/env.mjs" 644
+  elif [ -f "$_scripts/env.mjs" ]; then
+    wb_install_atomic "$_scripts/env.mjs" "$_lib_dir/env.mjs" 644
+  fi
+  if [ -f "$_scripts/pty-host/workbench-ptyd.service" ]; then
+    wb_install_atomic "$_scripts/pty-host/workbench-ptyd.service" "$_lib_dir/workbench-ptyd.service" 644
+    install -d -m 755 "$_lib_dir/pty-host"
+    wb_install_atomic "$_scripts/pty-host/workbench-ptyd.service" "$_lib_dir/pty-host/workbench-ptyd.service" 644
+  fi
+  for _f in node-exec update.sh restart-helper.sh render-unit.sh render-ptyd-unit.sh activate-guard.sh anvi-bench workbench; do
+    [ -f "$_scripts/$_f" ] || continue
+    wb_install_atomic "$_scripts/$_f" "$_lib_dir/$_f" 755
+  done
+  if [ -d "$_bin_dir" ] || [ "${WORKBENCH_SYNC_HELPERS:-0}" = "1" ]; then
+    install -d "$_bin_dir"
+    for _cli in anvi-bench workbench; do
+      [ -f "$_scripts/$_cli" ] || continue
+      wb_install_atomic "$_scripts/$_cli" "$_bin_dir/$_cli" 755
+    done
+  fi
+  if [ "$_preserve_desktop_ver" != "1" ] && [ -f "$_rel/packages/desktop/package.json" ]; then
+    _rn=$(wb_release_node "$_rel")
+    if [ -n "$_rn" ] && [ -x "$_rn" ]; then
+      _ev=$("$_rn" -e 'try{const p=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(p.devDependencies?.electron||"")}catch{}' "$_rel/packages/desktop/package.json" 2>/dev/null || true)
+      [ -z "$_ev" ] || wb_write_atomic "$_ev" "$_lib_dir/desktop-runtime-version" 644
+    fi
+  fi
+  wb_write_atomic "1
+" "$_lib_dir/desktop-launcher-api" 644
+  wb_write_atomic "2
+" "$_lib_dir/activation-helper-api" 644
+}
+
+wb_unit_field() {
+  _uf_file="$1"
+  _uf_prefix="$2"
+  sed -n "s|^${_uf_prefix}||p" "$_uf_file" 2>/dev/null | head -n 1
+}
+
+wb_render_installed_unit() {
+  _riu_rel="$1"
+  _riu_kind="$2"
+  _riu_unit_file="$3"
+  [ -f "$_riu_unit_file" ] || return 0
+  _riu_scripts="$_riu_rel/scripts/workbench"
+  _riu_lib="${WORKBENCH_LIB_DIR:-${MAW_LIB_DIR:-$HOME/.local/lib/workbench}}"
+  _riu_bin="${WORKBENCH_BIN_DIR:-${MAW_BIN_DIR:-$HOME/.local/bin}}"
+
+  _riu_node="$_riu_lib/node-exec"
+  if [ ! -x "$_riu_node" ]; then
+    if [ -f "$_riu_scripts/node-exec" ]; then
+      wb_install_atomic "$_riu_scripts/node-exec" "$_riu_node" 755
+    else
+      _riu_node=$(wb_release_node "$_riu_rel")
+    fi
+  fi
+  [ -n "$_riu_node" ] && [ -x "$_riu_node" ] || return 1
+
+  if [ "$_riu_kind" = "backend" ]; then
+    _riu_renderer="$_riu_scripts/render-unit.sh"
+    [ -x "$_riu_renderer" ] || return 0
+    _riu_rt="${WORKBENCH_RUNTIME_NAME:-$(wb_unit_field "$_riu_unit_file" 'RuntimeDirectory=')}"
+    _riu_ptyd="${WORKBENCH_PTYD_UNIT:-$(wb_unit_field "$_riu_unit_file" 'Wants=')}"
+    _riu_envf="${WORKBENCH_ENV_FILE:-$(wb_unit_field "$_riu_unit_file" 'EnvironmentFile=-')}"
+    _riu_tmp="$_riu_unit_file.tmp.$$"
+    WORKBENCH_STATE_DIR="$state_dir" \
+      WORKBENCH_BIN_DIR="$_riu_bin" \
+      WORKBENCH_NODE_BIN="$_riu_node" \
+      WORKBENCH_RUNTIME_NAME="${_riu_rt:-workbench}" \
+      WORKBENCH_PTYD_UNIT="${_riu_ptyd:-workbench-ptyd.service}" \
+      WORKBENCH_ENV_FILE="${_riu_envf:-${XDG_CONFIG_HOME:-$HOME/.config}/workbench/environment}" \
+      /bin/sh "$_riu_renderer" > "$_riu_tmp" || { rm -f -- "$_riu_tmp"; return 1; }
+    chmod 644 "$_riu_tmp" && mv -f -- "$_riu_tmp" "$_riu_unit_file"
+  elif [ "$_riu_kind" = "ptyd" ]; then
+    _riu_renderer="$_riu_scripts/render-ptyd-unit.sh"
+    [ -x "$_riu_renderer" ] || return 0
+    _riu_rt="${WORKBENCH_PTYD_RUNTIME_NAME:-$(wb_unit_field "$_riu_unit_file" 'RuntimeDirectory=')}"
+    _riu_tmp="$_riu_unit_file.tmp.$$"
+    WORKBENCH_STATE_DIR="$state_dir" \
+      WORKBENCH_BIN_DIR="$_riu_bin" \
+      WORKBENCH_NODE_BIN="$_riu_node" \
+      WORKBENCH_PTYD_RUNTIME_NAME="${_riu_rt:-workbench-ptyd}" \
+      /bin/sh "$_riu_renderer" > "$_riu_tmp" || { rm -f -- "$_riu_tmp"; return 1; }
+    chmod 644 "$_riu_tmp" && mv -f -- "$_riu_tmp" "$_riu_unit_file"
+  fi
 }
 
 # Remove obsolete Workbench-owned launcher wrappers (maw, anvil-bench) only when actual
@@ -591,6 +791,7 @@ wb_ui_print_help() {
   else
     wb_ui_row "scripts/workbench/install.sh --service" "Install CLI, initial release, and systemd user units"
     wb_ui_row "scripts/workbench/install.sh --desktop" "Build and install Electron runtime .deb (uses sudo)"
+    wb_ui_row "$_cli uninstall [--yes] [--purge-releases]" "Remove services and launchers while preserving user data"
     wb_ui_row "$_cli migrate <command>" "Plan, apply, verify, or roll back legacy migration"
   fi
 
@@ -606,6 +807,7 @@ wb_ui_print_help() {
     wb_ui_row "make logs" "Show recent backend systemd journal output"
     wb_ui_row "make logs-follow" "Follow backend systemd journal output"
   else
+    wb_ui_row "$_cli version | --version" "Show installed application, release, and runtime versions"
     wb_ui_row "$_cli start [--force]" "Start service or verify authenticated readiness"
     wb_ui_row "$_cli stop" "Stop Workbench backend service safely"
     wb_ui_row "$_cli restart [--force]" "Activate staged release with rollback protection"
