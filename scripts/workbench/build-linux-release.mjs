@@ -241,6 +241,10 @@ async function main() {
     if (!existsSync(stagedPtyRelease) && !existsSync(stagedPtyPrebuild)) {
       throw new Error(`Native node-pty binary missing from both deployDir and workspace (${workspacePtyDir})`);
     }
+    // Remove Windows-only winpty sources/tests and intermediate gyp build objects not used on Linux.
+    await rm(path.join(stagedPtyDir, 'deps/winpty'), { recursive: true, force: true });
+    await rm(path.join(stagedPtyReleaseDir, 'obj.target'), { recursive: true, force: true });
+    await rm(path.join(stagedPtyReleaseDir, '.deps'), { recursive: true, force: true });
 
     // Server bundles + supervisor (exclude source maps to keep release compact).
     for (const file of ['index.mjs', 'ptyd.mjs', 'terminal-state.mjs']) {
