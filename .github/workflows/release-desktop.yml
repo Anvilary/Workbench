@@ -44,7 +44,6 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
-          cache: pnpm
 
       - name: Run privacy gate on tracked source
         run: node .github/scripts/privacy-gate.mjs all
@@ -55,7 +54,8 @@ jobs:
           PKG=$(node -p "require('./package.json').version")
           echo "RELEASE_TAG=v${PKG}" >> "$GITHUB_ENV"
 
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm install --frozen-lockfile --config.side-effects-cache=false
+      - run: pnpm --config.side-effects-cache=false rebuild node-pty
 
       - name: Build reproducible Linux release artifacts
         run: node scripts/workbench/build-linux-release.mjs dist-release --repo "${{ github.repository }}" --tag "$RELEASE_TAG"
