@@ -574,6 +574,29 @@ esac
     assert.equal(readFileSync(markerSrc, 'utf8'), 'source');
   });
 
+  test('render-ptyd-unit.sh propagates WORKBENCH_STATE_DIR and EnvironmentFile for node-exec', () => {
+    const box = sandbox('ptyd-unit-env');
+    const customEnvFile = path.join(box.dir, 'custom-env');
+    const rendered = spawnSync(
+      '/bin/sh',
+      [path.join(scripts, 'render-ptyd-unit.sh')],
+      {
+        env: {
+          ...box.env,
+          WORKBENCH_STATE_DIR: box.state,
+          WORKBENCH_NODE_BIN: path.join(scripts, 'node-exec'),
+          WORKBENCH_BIN_DIR: box.bin,
+          WORKBENCH_PTYD_RUNTIME_NAME: 'wb-custom-ptyd',
+          WORKBENCH_ENV_FILE: customEnvFile,
+        },
+        encoding: 'utf8',
+      },
+    );
+    assert.equal(rendered.status, 0, rendered.stderr);
+    assert.match(rendered.stdout, new RegExp(`Environment=WORKBENCH_STATE_DIR=${box.state.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+    assert.match(rendered.stdout, new RegExp(`EnvironmentFile=-${customEnvFile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  });
+
   console.log(`\n${passed} targeted lifecycle regressions passed.`);
 } finally {
   rmSync(root, { recursive: true, force: true });

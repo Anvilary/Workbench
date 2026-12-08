@@ -15,6 +15,7 @@ WorkingDirectory=@STATE_DIR@/current
 ExecStartPre=/usr/bin/test -f @STATE_DIR@/current/.workbench-release-meta.json
 ExecStartPre=/usr/bin/test -f @STATE_DIR@/current/packages/server/dist/index.mjs
 ExecStart=@NODE_BIN@ @STATE_DIR@/current/packages/server/dist/index.mjs --prod
+Environment=WORKBENCH_STATE_DIR=@STATE_DIR@
 Environment=PATH=@PATH@
 Environment=WORKBENCH_NO_OPEN=1
 Environment=WORKBENCH_RUNTIME_DIR=%t/@RUNTIME_NAME@
