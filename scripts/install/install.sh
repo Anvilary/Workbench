@@ -705,6 +705,7 @@ esac"
   if [ "$was_installed" -eq 0 ]; then
     WORKBENCH_SYNC_HELPERS=1 wb_sync_release_helpers "$candidate_dir" 0
     wb_set_pointer current "$candidate_dir"
+    wb_init_paths
     wb_log initial-release release "$release_id" commit "$target_commit"
 
     # Render systemd user units pointing at node-exec (never restarting active workbench-ptyd).
@@ -745,6 +746,34 @@ esac"
   else
     wb_set_pointer staged "$candidate_dir"
     wb_log stage-success release "$release_id" commit "$target_commit" replaced ""
+
+    # If reinstalling after uninstall (releases/current kept while helpers or units were removed),
+    # restore missing helpers and unit definitions before activation or --no-start.
+    if [ ! -x "$bin_dir/anvi-bench" ] || [ ! -x "$lib_dir/node-exec" ]; then
+      _preserve_dv=0
+      [ -f "$lib_dir/desktop-runtime-version" ] && _preserve_dv=1
+      WORKBENCH_SYNC_HELPERS=1 wb_sync_release_helpers "$candidate_dir" "$_preserve_dv"
+    fi
+    _wrote_missing_unit=0
+    install -d "$unit_dir"
+    if [ ! -f "$unit_dir/$unit_name" ]; then
+      WORKBENCH_STATE_DIR="$state_dir" WORKBENCH_BIN_DIR="$bin_dir" WORKBENCH_NODE_BIN="$lib_dir/node-exec" WORKBENCH_RUNTIME_NAME="$runtime_name" WORKBENCH_PTYD_UNIT="$ptyd_unit_name" \
+        /bin/sh "$candidate_dir/scripts/workbench/render-unit.sh" > "$unit_dir/$unit_name.tmp" && mv -f "$unit_dir/$unit_name.tmp" "$unit_dir/$unit_name"
+      chmod 644 "$unit_dir/$unit_name"
+      _wrote_missing_unit=1
+    fi
+    if [ ! -f "$unit_dir/$ptyd_unit_name" ]; then
+      WORKBENCH_STATE_DIR="$state_dir" WORKBENCH_BIN_DIR="$bin_dir" WORKBENCH_NODE_BIN="$lib_dir/node-exec" WORKBENCH_PTYD_RUNTIME_NAME="$ptyd_runtime_name" \
+        /bin/sh "$candidate_dir/scripts/workbench/render-ptyd-unit.sh" > "$unit_dir/$ptyd_unit_name.tmp" && mv -f "$unit_dir/$ptyd_unit_name.tmp" "$unit_dir/$ptyd_unit_name"
+      chmod 644 "$unit_dir/$ptyd_unit_name"
+      _wrote_missing_unit=1
+    fi
+    if [ "$_wrote_missing_unit" -eq 1 ] && [ "${WORKBENCH_SKIP_SYSTEMD:-0}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
+      wb_sctl daemon-reload || true
+      if [ "$HEADLESS" != "1" ]; then
+        wb_sctl enable "$unit_name" "$ptyd_unit_name" >/dev/null 2>&1 || true
+      fi
+    fi
 
     if [ "$NO_START" -eq 0 ] && [ "${WORKBENCH_SKIP_SYSTEMD:-0}" != "1" ]; then
       exec 9>&- 2>/dev/null || true

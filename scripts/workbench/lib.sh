@@ -412,7 +412,9 @@ wb_refresh_desktop_assets() {
   _release_dir="${1:-}"
   _explicit_launcher="${2:-}"
   [ -n "$_release_dir" ] && [ -d "$_release_dir" ] || return 0
-  [ -n "${node_bin:-}" ] && [ -x "$node_bin" ] || return 0
+  _assets_node=$(wb_release_node "$_release_dir" 2>/dev/null || true)
+  [ -n "$_assets_node" ] && [ -x "$_assets_node" ] || _assets_node="${node_bin:-}"
+  [ -n "$_assets_node" ] && [ -x "$_assets_node" ] || return 0
 
   _icon_root="$_release_dir/packages/desktop/assets/icons"
   _has_icons=false
@@ -446,7 +448,7 @@ wb_refresh_desktop_assets() {
   fi
 
   _default_launcher="${WORKBENCH_BIN_DIR:-$HOME/.local/bin}/anvi-bench"
-  "$node_bin" -e '
+  "$_assets_node" -e '
     const fs = require("fs");
     const desktopPath = process.argv[1];
     const explicitBin = process.argv[2];
@@ -614,11 +616,13 @@ wb_render_installed_unit() {
     _riu_renderer="$_riu_scripts/render-ptyd-unit.sh"
     [ -x "$_riu_renderer" ] || return 0
     _riu_rt="${WORKBENCH_PTYD_RUNTIME_NAME:-$(wb_unit_field "$_riu_unit_file" 'RuntimeDirectory=')}"
+    _riu_envf="${WORKBENCH_ENV_FILE:-$(wb_unit_field "$_riu_unit_file" 'EnvironmentFile=-')}"
     _riu_tmp="$_riu_unit_file.tmp.$$"
     WORKBENCH_STATE_DIR="$state_dir" \
       WORKBENCH_BIN_DIR="$_riu_bin" \
       WORKBENCH_NODE_BIN="$_riu_node" \
       WORKBENCH_PTYD_RUNTIME_NAME="${_riu_rt:-workbench-ptyd}" \
+      WORKBENCH_ENV_FILE="${_riu_envf:-${XDG_CONFIG_HOME:-$HOME/.config}/workbench/environment}" \
       /bin/sh "$_riu_renderer" > "$_riu_tmp" || { rm -f -- "$_riu_tmp"; return 1; }
     chmod 644 "$_riu_tmp" && mv -f -- "$_riu_tmp" "$_riu_unit_file"
   fi
