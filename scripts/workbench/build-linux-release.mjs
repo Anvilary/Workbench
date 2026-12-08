@@ -27,6 +27,7 @@ import {
   readFile,
   readdir,
   realpath,
+  rename,
   rm,
   stat,
   utimes,
@@ -207,22 +208,23 @@ async function main() {
     });
 
     // pnpm deploy uses a separate temporary virtual store outside pnpm-workspace.yaml,
-    // which can skip allowBuilds for node-pty. Ensure the compiled native pty.node
-    // built during workspace pnpm install is staged in the payload.
+    // which can skip allowBuilds for node-pty or resolve stale cached artifacts.
+    // Ensure the workspace-built native pty.node is staged in the payload.
     const stagedPtyDir = path.join(payloadDir, 'packages/server/node_modules/node-pty');
-    const stagedPtyRelease = path.join(stagedPtyDir, 'build/Release/pty.node');
+    const stagedPtyReleaseDir = path.join(stagedPtyDir, 'build/Release');
+    const stagedPtyRelease = path.join(stagedPtyReleaseDir, 'pty.node');
     const stagedPtyPrebuild = path.join(stagedPtyDir, `prebuilds/linux-${process.arch}/pty.node`);
-    if (!existsSync(stagedPtyRelease) && !existsSync(stagedPtyPrebuild)) {
-      const workspacePtyDir = await realpath(path.join(root, 'packages/server/node_modules/node-pty'));
-      const workspaceBuildRelease = path.join(workspacePtyDir, 'build/Release');
-      const workspacePrebuild = path.join(workspacePtyDir, `prebuilds/linux-${process.arch}`);
-      if (existsSync(path.join(workspaceBuildRelease, 'pty.node'))) {
-        await mkdir(path.join(stagedPtyDir, 'build'), { recursive: true });
-        await cp(workspaceBuildRelease, path.join(stagedPtyDir, 'build/Release'), {
-          recursive: true,
-          dereference: true,
-        });
-      }
+    const workspacePtyDir = await realpath(path.join(root, 'packages/server/node_modules/node-pty'));
+    const workspaceBuildRelease = path.join(workspacePtyDir, 'build/Release');
+    const workspacePrebuild = path.join(workspacePtyDir, `prebuilds/linux-${process.arch}`);
+    if (existsSync(path.join(workspaceBuildRelease, 'pty.node'))) {
+      await rm(stagedPtyReleaseDir, { recursive: true, force: true });
+      await mkdir(path.join(stagedPtyDir, 'build'), { recursive: true });
+      await cp(workspaceBuildRelease, stagedPtyReleaseDir, {
+        recursive: true,
+        dereference: true,
+      });
+    } else if (!existsSync(stagedPtyRelease) && !existsSync(stagedPtyPrebuild)) {
       if (existsSync(path.join(workspacePrebuild, 'pty.node'))) {
         await mkdir(path.join(stagedPtyDir, 'prebuilds'), { recursive: true });
         await cp(workspacePrebuild, path.join(stagedPtyDir, `prebuilds/linux-${process.arch}`), {
@@ -230,9 +232,9 @@ async function main() {
           dereference: true,
         });
       }
-      if (!existsSync(stagedPtyRelease) && !existsSync(stagedPtyPrebuild)) {
-        throw new Error(`Native node-pty binary missing from both deployDir and workspace (${workspacePtyDir})`);
-      }
+    }
+    if (!existsSync(stagedPtyRelease) && !existsSync(stagedPtyPrebuild)) {
+      throw new Error(`Native node-pty binary missing from both deployDir and workspace (${workspacePtyDir})`);
     }
 
     // Server bundles + supervisor (exclude source maps to keep release compact).
@@ -320,34 +322,46 @@ async function main() {
       nodeLicense,
     );
 
-    // Bundled ABI-matched stripped Node runtime.
+    const verifyPayloadModules = (nodeBin) => {
+      execFileSync(
+        nodeBin,
+        [
+          '--input-type=module',
+          '-e',
+          [
+            'import { createRequire } from "node:module";',
+            'const req = createRequire(import.meta.url);',
+            'req("./packages/server/node_modules/node-pty/build/Release/pty.node");',
+            'req("./packages/server/node_modules/node-pty");',
+            'await import("./packages/server/node_modules/chokidar/index.js");',
+            'await import("./packages/desktop/policy.mjs");',
+            'await import("./packages/desktop/src/app/process-setup.mjs");',
+            'await import("./packages/desktop/src/app/shell-shortcuts.mjs");',
+            'await import("./packages/desktop/src/browser/navigation-guard.mjs");',
+            'console.log(process.versions.node, process.versions.modules);',
+          ].join(' '),
+        ],
+        { cwd: payloadDir, stdio: 'inherit' },
+      );
+    };
+
+    // Bundled ABI-matched Node runtime; strip unneeded symbols only if verified compatible with native loading.
     const bundledNodePath = path.join(payloadDir, 'runtime/node/bin/node');
     await cp(process.execPath, bundledNodePath, { dereference: true });
     await chmod(bundledNodePath, 0o755);
-    try {
-      execFileSync('strip', ['--strip-unneeded', bundledNodePath], { stdio: 'ignore' });
-    } catch {}
+    verifyPayloadModules(bundledNodePath);
 
-    // Verify bundled Node executes cleanly and resolves staged native, ESM, and shared desktop modules.
-    execFileSync(
-      bundledNodePath,
-      [
-        '--input-type=module',
-        '-e',
-        [
-          'import { createRequire } from "node:module";',
-          'const req = createRequire(import.meta.url);',
-          'req("./packages/server/node_modules/node-pty");',
-          'await import("./packages/server/node_modules/chokidar/index.js");',
-          'await import("./packages/desktop/policy.mjs");',
-          'await import("./packages/desktop/src/app/process-setup.mjs");',
-          'await import("./packages/desktop/src/app/shell-shortcuts.mjs");',
-          'await import("./packages/desktop/src/browser/navigation-guard.mjs");',
-          'console.log(process.versions.node, process.versions.modules);',
-        ].join(' '),
-      ],
-      { cwd: payloadDir, stdio: 'inherit' },
-    );
+    const strippedNodePath = path.join(buildDir, 'node-stripped');
+    try {
+      await cp(bundledNodePath, strippedNodePath);
+      await chmod(strippedNodePath, 0o755);
+      execFileSync('strip', ['--strip-unneeded', strippedNodePath], { stdio: 'ignore' });
+      verifyPayloadModules(strippedNodePath);
+      await rename(strippedNodePath, bundledNodePath);
+    } catch {
+      console.warn('[release] Warning: keeping unstripped bundled Node binary (strip check skipped or failed native verification).');
+      await rm(strippedNodePath, { force: true });
+    }
 
     // Licensing and corresponding-source notices.
     for (const file of ['LICENSE', 'LICENSE.UPSTREAM', 'NOTICE', 'LICENSING.md', 'CHANGELOG.md']) {
