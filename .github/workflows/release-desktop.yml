@@ -103,7 +103,7 @@ jobs:
 
       - name: Smoke-test system Electron .deb and isolated payload staging
         run: |
-          DEB=$(ls dist-release/workbench-electron-*_${{ matrix.arch }}.deb)
+          DEB="$PWD/$(ls dist-release/workbench-electron-*_${{ matrix.arch }}.deb)"
           PAYLOAD=$(ls dist-release/anvilary-workbench-payload-*-linux-${{ matrix.arch }}.tar.gz)
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends "$DEB"
