@@ -111,6 +111,13 @@ jobs:
           echo "=== Electron binary ELF NEEDED & GLIBC ==="
           readelf -d /opt/workbench-electron/*/electron | grep NEEDED | head -n 20
           objdump -T /opt/workbench-electron/*/electron | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -n 10
+          ORIG_OPT_MODE=$(stat -c '%a' /opt)
+          ORIG_OPT_OWNER=$(stat -c '%u:%g' /opt)
+          trap 'sudo chmod "$ORIG_OPT_MODE" /opt && sudo chown "$ORIG_OPT_OWNER" /opt' EXIT
+          stat -c '%a %u:%g %n' /opt /opt/workbench-electron /opt/workbench-electron/* /opt/workbench-electron/*/electron /opt/workbench-electron/*/chrome-sandbox
+          # GitHub-hosted runners may keep /opt group-writable (0775) for toolcache provisioning.
+          sudo chown 0:0 /opt
+          sudo chmod 0755 /opt
           ISOLATED_HOME=$(mktemp -d)
           WORKBENCH_STATE_DIR="$ISOLATED_HOME/state" \
             node scripts/workbench/binary-stage.mjs --tarball "$PWD/$PAYLOAD" --release-id "$(date -u +%Y%m%d%H%M%S)-$(git rev-parse --short=12 HEAD)" --state-dir "$ISOLATED_HOME/state"
