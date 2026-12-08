@@ -206,6 +206,35 @@ async function main() {
       dereference: true,
     });
 
+    // pnpm deploy uses a separate temporary virtual store outside pnpm-workspace.yaml,
+    // which can skip allowBuilds for node-pty. Ensure the compiled native pty.node
+    // built during workspace pnpm install is staged in the payload.
+    const stagedPtyDir = path.join(payloadDir, 'packages/server/node_modules/node-pty');
+    const stagedPtyRelease = path.join(stagedPtyDir, 'build/Release/pty.node');
+    const stagedPtyPrebuild = path.join(stagedPtyDir, `prebuilds/linux-${process.arch}/pty.node`);
+    if (!existsSync(stagedPtyRelease) && !existsSync(stagedPtyPrebuild)) {
+      const workspacePtyDir = await realpath(path.join(root, 'packages/server/node_modules/node-pty'));
+      const workspaceBuildRelease = path.join(workspacePtyDir, 'build/Release');
+      const workspacePrebuild = path.join(workspacePtyDir, `prebuilds/linux-${process.arch}`);
+      if (existsSync(path.join(workspaceBuildRelease, 'pty.node'))) {
+        await mkdir(path.join(stagedPtyDir, 'build'), { recursive: true });
+        await cp(workspaceBuildRelease, path.join(stagedPtyDir, 'build/Release'), {
+          recursive: true,
+          dereference: true,
+        });
+      }
+      if (existsSync(path.join(workspacePrebuild, 'pty.node'))) {
+        await mkdir(path.join(stagedPtyDir, 'prebuilds'), { recursive: true });
+        await cp(workspacePrebuild, path.join(stagedPtyDir, `prebuilds/linux-${process.arch}`), {
+          recursive: true,
+          dereference: true,
+        });
+      }
+      if (!existsSync(stagedPtyRelease) && !existsSync(stagedPtyPrebuild)) {
+        throw new Error(`Native node-pty binary missing from both deployDir and workspace (${workspacePtyDir})`);
+      }
+    }
+
     // Server bundles + supervisor (exclude source maps to keep release compact).
     for (const file of ['index.mjs', 'ptyd.mjs', 'terminal-state.mjs']) {
       await cp(path.join(root, 'packages/server/dist', file), path.join(payloadDir, 'packages/server/dist', file));
