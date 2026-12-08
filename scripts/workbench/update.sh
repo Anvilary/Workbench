@@ -160,15 +160,11 @@ if [ "$update_mode" = "release" ]; then
 
   if [ -n "$artifact_path" ]; then
     [ -f "$artifact_path" ] || fail pre-check "Artifact file not found: $artifact_path"
-    tarball_to_stage="$artifact_path"
-    _probe=$(WORKBENCH_STATE_DIR="$state_dir" "$node_bin" "$binary_stage_script" --tarball "$tarball_to_stage" --check-only 2>&1) ||
-      fail validate "Invalid release artifact: $_probe"
-    eval "$("$node_bin" -e '
-      const d = JSON.parse(process.argv[1]).template;
-      console.log("target_tag=" + JSON.stringify(d.tag));
-      console.log("target_commit=" + JSON.stringify(d.commit));
-    ' "$_probe")"
-    wb_ui_msg INFO "Validating local release artifact ($target_tag)..."
+    tarball_to_stage="$tmp_dl_dir/local-payload.tar.gz"
+    cp -- "$artifact_path" "$tarball_to_stage" ||
+      fail validate "Unable to snapshot local artifact."
+    expected_sha=$(sha256sum "$tarball_to_stage" | awk '{print tolower($1)}')
+    wb_ui_msg INFO "Validating explicitly supplied local release artifact..."
   else
     command -v curl >/dev/null 2>&1 || fail pre-check 'curl is required to fetch GitHub Releases.'
     github_repo="${WORKBENCH_GITHUB_REPO:-Anvilary/Workbench}"
@@ -183,9 +179,21 @@ if [ "$update_mode" = "release" ]; then
         https://*)
           fail fetch "Refusing untrusted HTTPS host outside GitHub Releases: $1"
           ;;
-        http://127.0.0.1:*|http://localhost:*)
-          [ "$allow_http" = "1" ] || fail fetch "Refusing insecure non-HTTPS URL: $1"
-          return 0
+        http://127.0.0.1:*/*|http://localhost:*/*|http://127.0.0.1:*|http://localhost:*)
+          if [ "$allow_http" = "1" ]; then
+            _auth=${1#http://}
+            _auth=${_auth%%/*}
+            case "$_auth" in
+              *@*) fail fetch "Refusing userinfo in localhost URL: $1" ;;
+              127.0.0.1:[0-9]*|localhost:[0-9]*)
+                case "${_auth#*:}" in
+                  *[!0-9]*|'') fail fetch "Refusing invalid localhost port in URL: $1" ;;
+                  *) return 0 ;;
+                esac
+                ;;
+            esac
+          fi
+          fail fetch "Refusing insecure non-HTTPS URL: $1"
           ;;
         *) fail fetch "Refusing non-HTTPS URL: $1" ;;
       esac
@@ -210,7 +218,7 @@ if [ "$update_mode" = "release" ]; then
             return 0
             ;;
           301|302|303|307|308)
-            _loc=$(awk 'tolower($0) ~ /^location:[[:space:]]*/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); loc=$0 } END { print loc }' "$_hdr")
+            _loc=$(awk 'tolower($0) ~ /^location:[[:space:]]*/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); sub(/[[:space:]]+$/, ""); loc=$0 } END { print loc }' "$_hdr")
             rm -f -- "$_hdr"
             [ -n "$_loc" ] || return 1
             case "$_loc" in
@@ -243,68 +251,119 @@ if [ "$update_mode" = "release" ]; then
     rel_json="$tmp_dl_dir/release.json"
     fetch_rel_url "$meta_api_url" "$rel_json" || fail fetch "Failed to fetch release metadata from $meta_api_url"
 
-    parsed_meta=$("$node_bin" -e '
-      const fs = require("fs");
+    "$node_bin" -e '
+      const fs = require("node:fs");
       const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
       const arch = process.argv[2];
-      if (data.draft) { console.error("Refusing draft release."); process.exit(1); }
-      if (data.prerelease) { console.error("Refusing prerelease as default channel."); process.exit(1); }
-      const assets = Array.isArray(data.assets) ? data.assets : [];
-      const find = (pred) => assets.find((a) => pred(a.name || a.filename || ""));
-      const payload = find((n) => n.startsWith("anvilary-workbench-payload-") && n.endsWith(`-linux-${arch}.tar.gz`));
-      const sums = find((n) => n === "SHA256SUMS.txt");
-      const latest = find((n) => n === "latest-linux.json");
-      if (!payload || !(payload.browser_download_url || payload.url)) {
-        console.error(`No payload asset found for arch ${arch}.`); process.exit(1);
-      }
-      if (!sums || !(sums.browser_download_url || sums.url)) {
-        console.error("Release is missing SHA256SUMS.txt."); process.exit(1);
-      }
-      const q = (s) => JSON.stringify(String(s || ""));
-      console.log(`target_tag=${q(data.tag_name || data.tag)}`);
-      console.log(`payload_name=${q(payload.name || payload.filename)}`);
-      console.log(`payload_url=${q(payload.browser_download_url || payload.url)}`);
-      console.log(`sums_url=${q(sums.browser_download_url || sums.url)}`);
-      console.log(`latest_url=${q(latest ? (latest.browser_download_url || latest.url) : "")}`);
-    ' "$rel_json" "$rel_arch") || fail fetch 'Failed to parse GitHub Release metadata'
-    eval "$parsed_meta"
+      const requested = process.argv[3];
 
-    printf '%s' "$payload_name" | grep -Eq "^anvilary-workbench-payload-[0-9A-Za-z._-]+-linux-${rel_arch}\\.tar\\.gz$" ||
-      fail fetch "Unexpected payload asset filename: $payload_name"
+      if (data.draft || data.prerelease) {
+        throw new Error("Refusing draft or prerelease.");
+      }
+
+      const tag = data.tag_name || data.tag;
+      if (typeof tag !== "string" || !/^v\d+\.\d+\.\d+$/.test(tag)) {
+        throw new Error("Invalid stable release tag.");
+      }
+      if (requested && requested !== tag) {
+        throw new Error("Requested release tag mismatch.");
+      }
+
+      const assets = Array.isArray(data.assets) ? data.assets : [];
+      const payloadName =
+        `anvilary-workbench-payload-${tag.slice(1)}-linux-${arch}.tar.gz`;
+
+      function assetUrl(name, required = true) {
+        const matches = assets.filter(
+          (a) => (a.name || a.filename) === name
+        );
+        if (matches.length === 0 && !required) return "";
+        if (matches.length !== 1) {
+          throw new Error(`Missing or duplicate release asset: ${name}`);
+        }
+        const url = matches[0].browser_download_url || matches[0].url;
+        if (
+          typeof url !== "string" ||
+          !url ||
+          /[\x00-\x20\x7f]/.test(url)
+        ) {
+          throw new Error(`Invalid asset URL for ${name}`);
+        }
+        return url;
+      }
+
+      const fields = [
+        tag,
+        payloadName,
+        assetUrl(payloadName),
+        assetUrl("SHA256SUMS.txt"),
+        assetUrl("latest-linux.json", false),
+      ];
+      process.stdout.write(fields.join("\n") + "\n");
+    ' "$rel_json" "$rel_arch" "$requested_version" > "$tmp_dl_dir/fields" ||
+      fail fetch 'Failed to parse GitHub Release metadata'
+
+    {
+      IFS= read -r target_tag &&
+      IFS= read -r payload_name &&
+      IFS= read -r payload_url &&
+      IFS= read -r sums_url &&
+      IFS= read -r latest_url
+    } < "$tmp_dl_dir/fields" ||
+      fail fetch 'Incomplete release metadata'
+
+    validate_rel_url "$payload_url"
+    validate_rel_url "$sums_url"
+    [ -z "$latest_url" ] || validate_rel_url "$latest_url"
 
     sums_file="$tmp_dl_dir/SHA256SUMS.txt"
     fetch_rel_url "$sums_url" "$sums_file" || fail fetch 'Failed to download SHA256SUMS.txt'
 
-    if [ -n "${latest_url:-}" ]; then
+    manifest_commit=""
+    if [ -n "$latest_url" ]; then
       latest_file="$tmp_dl_dir/latest-linux.json"
-      if fetch_rel_url "$latest_url" "$latest_file" 2>/dev/null; then
-        target_commit=$("$node_bin" -e 'try { process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).commit || ""); } catch {}' "$latest_file")
-      fi
+      fetch_rel_url "$latest_url" "$latest_file" ||
+        fail fetch 'Failed to download release manifest'
+
+      manifest_commit=$("$node_bin" -e '
+        const m = JSON.parse(
+          require("node:fs").readFileSync(process.argv[1], "utf8")
+        );
+        const tag = process.argv[2];
+        const arch = process.argv[3];
+
+        if (
+          typeof m.commit !== "string" ||
+          !/^[a-f0-9]{7,40}$/.test(m.commit) ||
+          (m.tag !== undefined && m.tag !== tag) ||
+          (m.version !== undefined && `v${m.version}` !== tag) ||
+          (m.arch !== undefined && m.arch !== arch)
+        ) {
+          throw new Error("Invalid or inconsistent release manifest.");
+        }
+        process.stdout.write(m.commit);
+      ' "$latest_file" "$target_tag" "$rel_arch") ||
+        fail validate 'Invalid release manifest'
     fi
 
-    # Skip redundant download when active healthy release already matches commit & format=binary.
-    healthy_dir=$(wb_pointer healthy)
-    current_raw=$(wb_pointer_raw current)
-    staged_dir=$(wb_pointer staged)
-    base_commit=""
-    [ -n "$healthy_dir" ] && base_commit=$(wb_release_commit "$healthy_dir")
-    [ -n "$base_commit" ] || [ -z "$current_raw" ] || base_commit=$(wb_release_commit "$current_raw")
-    base_format=""
-    [ -n "$healthy_dir" ] && base_format=$(wb_release_format "$healthy_dir")
-    [ -n "$base_format" ] || [ -z "$current_raw" ] || base_format=$(wb_release_format "$current_raw")
+    expected_sha=$(awk -v target="$payload_name" '
+      {
+        f=$2
+        sub(/^\*/, "", f)
+        if (f == target) {
+          count++
+          digest=tolower($1)
+        }
+      }
+      END {
+        if (count != 1) exit 1
+        print digest
+      }
+    ' "$sums_file") ||
+      fail validate "Missing or duplicate SHA-256 entry for $payload_name"
 
-    if [ -n "$target_commit" ] && [ -n "$staged_dir" ] && [ "$(wb_release_commit "$staged_dir")" = "$target_commit" ] && [ "$(wb_release_format "$staged_dir")" = "binary" ]; then
-      wb_ui_msg SUCCESS "Release $(basename "$staged_dir") ($target_tag) is already staged."
-      wb_ui_msg WARNING "Activation pending: Activate it with: $cli_name restart"
-      exit 0
-    fi
-    if [ "$initial" != true ] && [ -n "$target_commit" ] && [ "$base_commit" = "$target_commit" ] && [ "$base_format" = "binary" ] && [ -z "$staged_dir" ]; then
-      wb_ui_msg SUCCESS "Workbench is already up to date ($target_tag, $target_commit)."
-      exit 0
-    fi
-
-    expected_sha=$(awk -v target="$payload_name" '{ f=$2; sub(/^\*/, "", f); if (f == target) { print tolower($1); exit } }' "$sums_file")
-    printf '%s' "$expected_sha" | grep -Eq '^[0-9a-f]{64}$' || fail validate "Missing valid SHA-256 entry for $payload_name"
+    printf '%s' "$expected_sha" | grep -Eq '^[0-9a-f]{64}$' ||
+      fail validate "Invalid SHA-256 entry for $payload_name"
 
     tarball_to_stage="$tmp_dl_dir/$payload_name"
     wb_ui_msg INFO "Downloading verified release payload ($payload_name)..."
@@ -315,12 +374,127 @@ if [ "$update_mode" = "release" ]; then
       fail validate "Checksum mismatch for $payload_name (expected $expected_sha, got $actual_sha)"
     fi
 
-    _probe=$(WORKBENCH_STATE_DIR="$state_dir" "$node_bin" "$binary_stage_script" --tarball "$tarball_to_stage" --sha256 "$expected_sha" --check-only 2>&1) ||
-      fail validate "Invalid release archive: $_probe"
-    eval "$("$node_bin" -e '
-      const d = JSON.parse(process.argv[1]).template;
-      console.log("target_commit=" + JSON.stringify(d.commit));
-    ' "$_probe")"
+  fi
+
+  stage_node="$node_bin"
+  stage_script="$binary_stage_script"
+  if [ -z "${WORKBENCH_BINARY_STAGE_SCRIPT:-}" ]; then
+    _inspect_dir="$tmp_dl_dir/inspect"
+    mkdir -p "$_inspect_dir"
+    tar --no-same-owner --no-same-permissions -xzf "$tarball_to_stage" -C "$_inspect_dir" \
+      ./.workbench-release-template.json ./runtime/node/bin/node ./scripts/workbench/binary-stage.mjs ./scripts/workbench/desktop-runtime.mjs ./packages/desktop/package.json ./packages/shared/src/workbench-env.mjs ./scripts/workbench/env.mjs 2>/dev/null || \
+      tar --no-same-owner --no-same-permissions -xzf "$tarball_to_stage" -C "$_inspect_dir" \
+        .workbench-release-template.json runtime/node/bin/node scripts/workbench/binary-stage.mjs scripts/workbench/desktop-runtime.mjs packages/desktop/package.json packages/shared/src/workbench-env.mjs scripts/workbench/env.mjs 2>/dev/null || true
+    if [ -f "$_inspect_dir/runtime/node/bin/node" ] && [ -f "$_inspect_dir/scripts/workbench/binary-stage.mjs" ]; then
+      chmod 755 "$_inspect_dir/runtime/node/bin/node" 2>/dev/null || true
+      if "$_inspect_dir/runtime/node/bin/node" -v >/dev/null 2>&1; then
+        stage_node="$_inspect_dir/runtime/node/bin/node"
+        stage_script="$_inspect_dir/scripts/workbench/binary-stage.mjs"
+      fi
+    fi
+  fi
+
+  _probe=$(WORKBENCH_STATE_DIR="$state_dir" "$stage_node" "$stage_script" \
+    --tarball "$tarball_to_stage" --sha256 "$expected_sha" --check-only 2>&1) ||
+    fail validate "Invalid release archive: $_probe"
+
+  "$node_bin" -e '
+    const d = JSON.parse(process.argv[1]).template;
+    const requestedTag = process.argv[2];
+    const expectedCommit = process.argv[3];
+
+    if (
+      typeof d.tag !== "string" ||
+      !/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(d.tag) ||
+      d.tag !== `v${d.version}` ||
+      typeof d.commit !== "string" ||
+      !/^[a-f0-9]{7,40}$/.test(d.commit) ||
+      (requestedTag !== "local-artifact" && d.tag !== requestedTag) ||
+      (expectedCommit && d.commit !== expectedCommit)
+    ) {
+      throw new Error("Release payload identity mismatch.");
+    }
+
+    process.stdout.write(d.tag + "\n" + d.commit + "\n");
+  ' "$_probe" "$target_tag" "${manifest_commit:-}" > "$tmp_dl_dir/identity" ||
+    fail validate 'Invalid release payload identity'
+
+  {
+    IFS= read -r target_tag &&
+    IFS= read -r target_commit
+  } < "$tmp_dl_dir/identity" ||
+    fail validate 'Incomplete payload identity'
+
+  healthy_dir=$(wb_pointer healthy)
+  current_dir=$(wb_pointer current)
+  staged_dir=$(wb_pointer staged)
+
+  base_commit=""
+  [ -z "$healthy_dir" ] || base_commit=$(wb_release_commit "$healthy_dir")
+  [ -n "$base_commit" ] || [ -z "$current_dir" ] ||
+    base_commit=$(wb_release_commit "$current_dir")
+
+  release_matches_artifact() {
+    [ -n "$1" ] || return 1
+    "$node_bin" -e '
+      try {
+        const m = JSON.parse(
+          require("node:fs").readFileSync(process.argv[1], "utf8")
+        );
+        process.exit(
+          m.format === "binary" &&
+          m.commit === process.argv[2] &&
+          m.tag === process.argv[3] &&
+          m.payloadSha256 === process.argv[4] ? 0 : 1
+        );
+      } catch {
+        process.exit(1);
+      }
+    ' "$1/.workbench-release-meta.json" \
+      "$target_commit" "$target_tag" "$expected_sha"
+  }
+
+  finish_release_update() {
+    cleanup_rel_tmp
+    trap - HUP INT TERM EXIT
+
+    should_restart=false
+    case "$restart_mode" in
+      yes) should_restart=true ;;
+      no) should_restart=false ;;
+      prompt)
+        if [ -t 0 ]; then
+          printf '%s' 'Restart Workbench now to activate the update? [y/N] '
+          read -r ans || ans="n"
+          case "$ans" in
+            [yY]|[yY][eE][sS]) should_restart=true ;;
+          esac
+        fi
+        ;;
+    esac
+
+    if [ "$should_restart" = false ]; then
+      wb_ui_msg WARNING "Activation pending: Update staged. The running release is unchanged."
+      wb_ui_msg INFO "Activate the staged release with: $cli_name restart"
+      exit 0
+    fi
+
+    exec 9>&-
+    exec env WORKBENCH_CLI_NAME="$cli_name" /bin/sh "$wb_bin" restart
+  }
+
+  if [ "$initial" != true ]; then
+    if release_matches_artifact "$staged_dir"; then
+      wb_ui_msg SUCCESS "Release $(basename "$staged_dir") ($target_tag) is already staged."
+      finish_release_update
+    fi
+
+    if [ -z "$staged_dir" ] &&
+       [ "$healthy_dir" = "$current_dir" ] &&
+       release_matches_artifact "$current_dir"; then
+      wb_ui_msg SUCCESS "Workbench is already up to date ($target_tag, $target_commit)."
+      exit 0
+    fi
   fi
 
   ts=$(date -u +"%Y%m%d%H%M%S")
@@ -336,16 +510,17 @@ if [ "$update_mode" = "release" ]; then
   if [ "${WORKBENCH_HEADLESS:-0}" = "1" ] || [ -f "$state_dir/headless" ]; then
     headless_flag="--headless"
   fi
-  if [ -n "$expected_sha" ]; then
-    WORKBENCH_STATE_DIR="$state_dir" "$node_bin" "$binary_stage_script" \
-      --tarball "$tarball_to_stage" --release-id "$release_id" --state-dir "$state_dir" \
-      --ref "$target_tag" --sha256 "$expected_sha" ${headless_flag:+"$headless_flag"} >/dev/null ||
-      fail validate "Binary release staging failed for $release_id"
-  else
-    WORKBENCH_STATE_DIR="$state_dir" "$node_bin" "$binary_stage_script" \
-      --tarball "$tarball_to_stage" --release-id "$release_id" --state-dir "$state_dir" \
-      --ref "$target_tag" ${headless_flag:+"$headless_flag"} >/dev/null ||
-      fail validate "Binary release staging failed for $release_id"
+  WORKBENCH_STATE_DIR="$state_dir" "$stage_node" "$stage_script" \
+    --tarball "$tarball_to_stage" --release-id "$release_id" --state-dir "$state_dir" \
+    --ref "$target_tag" --sha256 "$expected_sha" ${headless_flag:+"$headless_flag"} >/dev/null ||
+    fail validate "Binary release staging failed for $release_id"
+
+  if [ ! -f "$state_dir/node_path" ] && command -v node >/dev/null 2>&1; then
+    _sys_node=$(command -v node)
+    case "$_sys_node" in
+      "$releases_dir"/*/runtime/node/bin/node|*/node-exec) ;;
+      *) printf '%s\n' "$_sys_node" > "$state_dir/node_path" 2>/dev/null || true ;;
+    esac
   fi
 
   cleanup_rel_tmp
@@ -364,25 +539,7 @@ if [ "$update_mode" = "release" ]; then
   wb_log stage-success release "$release_id" commit "$target_commit" replaced "${replaced:+$(basename "$replaced")}"
   wb_ui_msg SUCCESS "Release staged successfully: Workbench update staged successfully ($release_id, $target_tag)."
 
-  should_restart=false
-  case "$restart_mode" in
-    yes) should_restart=true ;;
-    no) should_restart=false ;;
-    prompt)
-      if [ -t 0 ]; then
-        printf '%s' 'Restart Workbench now to activate the update? [y/N] '
-        read -r ans || ans="n"
-        case "$ans" in [yY]|[yY][eE][sS]) should_restart=true ;; esac
-      fi
-      ;;
-  esac
-  if [ "$should_restart" = false ]; then
-    wb_ui_msg WARNING "Activation pending: Update staged. The service keeps booting the current release, even after a crash or reboot."
-    wb_ui_msg INFO "Activate the staged release with: $cli_name restart"
-    exit 0
-  fi
-  exec 9>&-
-  exec env WORKBENCH_CLI_NAME="$cli_name" /bin/sh "$wb_bin" restart
+  finish_release_update
 fi
 
 # ==============================================================================

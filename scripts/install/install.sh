@@ -20,8 +20,8 @@
 #   - Enforces HTTPS (TLS >= 1.2) to GitHub Releases and verified `SHA256SUMS.txt` integrity digests
 #     before invoking `sudo apt-get` or extracting any archive.
 #   - `SHA256SUMS.txt` originates from the same GitHub Release publisher and protects against in-transit
-#     corruption or asset tampering; transport authenticity relies on HTTPS TLS, and CI build provenance
-#     can be inspected via GitHub Release attestations (`gh attestation verify`).
+#     corruption; transport authenticity relies on HTTPS TLS.
+#     Release artifacts are qualified against their exact source revision and recorded digests.
 #   - Entire script body sits inside main() and is invoked at the final line so interrupted
 #     `curl | sh` streams do not execute truncated commands.
 set -eu
@@ -82,8 +82,20 @@ EOF
       https://*)
         wb_i_die "Refusing untrusted HTTPS host outside GitHub Releases: $1"
         ;;
-      http://127.0.0.1:*|http://localhost:*)
-        [ "$ALLOW_LOCALHOST_HTTP" = "1" ] && return 0
+      http://127.0.0.1:*/*|http://localhost:*/*|http://127.0.0.1:*|http://localhost:*)
+        if [ "$ALLOW_LOCALHOST_HTTP" = "1" ]; then
+          _auth=${1#http://}
+          _auth=${_auth%%/*}
+          case "$_auth" in
+            *@*) wb_i_die "Refusing userinfo in localhost URL: $1" ;;
+            127.0.0.1:[0-9]*|localhost:[0-9]*)
+              case "${_auth#*:}" in
+                *[!0-9]*|'') wb_i_die "Refusing invalid localhost port in URL: $1" ;;
+                *) return 0 ;;
+              esac
+              ;;
+          esac
+        fi
         wb_i_die "Refusing insecure non-HTTPS URL: $1"
         ;;
       *) wb_i_die "Refusing unsupported URL scheme: $1" ;;
@@ -131,7 +143,7 @@ EOF
           return 0
           ;;
         301|302|303|307|308)
-          _loc=$(awk 'tolower($0) ~ /^location:[[:space:]]*/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); loc=$0 } END { print loc }' "$_hdr")
+          _loc=$(awk 'tolower($0) ~ /^location:[[:space:]]*/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); sub(/[[:space:]]+$/, ""); loc=$0 } END { print loc }' "$_hdr")
           rm -f -- "$_hdr"
           [ -n "$_loc" ] || wb_i_die "HTTP redirect without Location header from $_cur_url"
           case "$_loc" in
@@ -167,6 +179,7 @@ EOF
   require_cmd awk
   require_cmd grep
   require_cmd sed
+  require_cmd python3
 
   os_name="${WORKBENCH_OVERRIDE_UNAME_S:-$(uname -s)}"
   [ "$os_name" = "Linux" ] || wb_i_die "Unsupported operating system '$os_name'. Qualified desktop target: Ubuntu 24.04 LTS+ Linux (x86_64)."
@@ -268,55 +281,130 @@ EOF
   release_json="$TMP_DIR/release.json"
   curl_fetch "$release_api_url" "$release_json" || wb_i_die "Failed to fetch release metadata from ${release_api_url}."
 
-  # Extract JSON fields cleanly with awk/sed/python3 (zero Node assumption on fresh system).
-  if command -v python3 >/dev/null 2>&1; then
-    parsed_vars=$(python3 - "$release_json" "$ARCH" <<'PY'
-import json, sys, shlex
-with open(sys.argv[1], "r", encoding="utf-8") as f:
-    data = json.load(f)
-arch = sys.argv[2]
-if data.get("draft"):
-    sys.stderr.write("Release is a draft; refusing to install.\n"); sys.exit(1)
-if data.get("prerelease"):
-    sys.stderr.write("Release is a prerelease; refusing stable install.\n"); sys.exit(1)
-tag = data.get("tag_name") or data.get("tag") or ""
-assets = data.get("assets") or []
-def find(pred):
-    for a in assets:
-        n = a.get("name") or a.get("filename") or ""
-        u = a.get("browser_download_url") or a.get("url") or ""
-        if pred(n) and u:
-            return (n, u)
-    return None
-payload = find(lambda n: n.startswith("anvilary-workbench-payload-") and n.endswith(f"-linux-{arch}.tar.gz"))
-deb = find(lambda n: n.startswith("workbench-electron-") and n.endswith(f"_{arch}.deb"))
-sums = find(lambda n: n == "SHA256SUMS.txt")
-latest = find(lambda n: n == "latest-linux.json")
-if not payload:
-    sys.stderr.write(f"Release {tag} is missing payload tarball for arch {arch}.\n"); sys.exit(1)
-if not sums:
-    sys.stderr.write(f"Release {tag} is missing SHA256SUMS.txt.\n"); sys.exit(1)
-print(f"RELEASE_TAG={shlex.quote(tag)}")
-print(f"PAYLOAD_NAME={shlex.quote(payload[0])}")
-print(f"PAYLOAD_URL={shlex.quote(payload[1])}")
-print(f"DEB_NAME={shlex.quote(deb[0] if deb else '')}")
-print(f"DEB_URL={shlex.quote(deb[1] if deb else '')}")
-print(f"SHA_URL={shlex.quote(sums[1])}")
-print(f"LATEST_URL={shlex.quote(latest[1] if latest else '')}")
-PY
-) || exit 1
-    eval "$parsed_vars"
-  else
-    RELEASE_TAG=$(grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"[^"]+"' "$release_json" | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/')
-    PAYLOAD_URL=$(grep -oE "\"browser_download_url\"[[:space:]]*:[[:space:]]*\"[^\"]*anvilary-workbench-payload-[^\"]*-linux-${ARCH}\\.tar\\.gz\"" "$release_json" | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/')
-    DEB_URL=$(grep -oE "\"browser_download_url\"[[:space:]]*:[[:space:]]*\"[^\"]*workbench-electron-[^\"]*_${ARCH}\\.deb\"" "$release_json" | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/' || true)
-    SHA_URL=$(grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*SHA256SUMS\.txt"' "$release_json" | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/')
-    LATEST_URL=$(grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*latest-linux\.json"' "$release_json" | head -n 1 | sed -E 's/.*"([^"]+)"$/\1/' || true)
-    PAYLOAD_NAME=$(basename "${PAYLOAD_URL:-}")
-    DEB_NAME=$(basename "${DEB_URL:-}")
-    [ -n "$PAYLOAD_URL" ] || wb_i_die "Release ${RELEASE_TAG} is missing payload tarball for ${ARCH}."
-    [ -n "$SHA_URL" ] || wb_i_die "Release ${RELEASE_TAG} is missing SHA256SUMS.txt."
-  fi
+  # Parse structured release metadata without evaluating shell code.
+  parsed_file="$TMP_DIR/release-fields"
+
+  python3 - "$release_json" "$ARCH" "$REQUESTED_VERSION" > "$parsed_file" <<'PY_META'
+import json
+import re
+import sys
+
+filename, arch, requested = sys.argv[1:]
+
+def fail(message):
+    print(message, file=sys.stderr)
+    raise SystemExit(1)
+
+try:
+    with open(filename, encoding="utf-8") as f:
+        data = json.load(f)
+except (OSError, ValueError) as exc:
+    fail(f"Invalid release metadata: {exc}")
+
+if not isinstance(data, dict):
+    fail("Release metadata must be a JSON object.")
+
+if data.get("draft", False) is not False:
+    fail("Release is a draft; refusing to install.")
+
+if data.get("prerelease", False) is not False:
+    fail("Release is a prerelease; refusing stable install.")
+
+tag = data.get("tag_name", "")
+
+if not isinstance(tag, str) or not re.fullmatch(
+    r"v[0-9]+\.[0-9]+\.[0-9]+", tag
+):
+    fail("Invalid stable release tag.")
+
+if requested and tag != requested:
+    fail(
+        f"Requested release {requested} does not match "
+        f"returned release {tag}."
+    )
+
+assets = data.get("assets")
+
+if not isinstance(assets, list):
+    fail("Release assets must be a JSON array.")
+
+def find_asset(predicate, required=True):
+    matches = []
+
+    for asset in assets:
+        if not isinstance(asset, dict):
+            fail("Invalid release asset metadata.")
+
+        name = asset.get("name", "")
+
+        if isinstance(name, str) and predicate(name):
+            url = asset.get("browser_download_url", "")
+
+            if not isinstance(url, str) or not url:
+                fail(f"Missing download URL for {name}.")
+
+            if any(ord(c) <= 32 or ord(c) in (92, 127) for c in url):
+                fail(f"Invalid control character in URL for {name}.")
+
+            matches.append((name, url))
+
+    if len(matches) > 1:
+        fail("Ambiguous release assets; refusing installation.")
+
+    if not matches:
+        if required:
+            fail("Required release asset is missing.")
+        return "", ""
+
+    return matches[0]
+
+version = tag[1:]
+expected_payload = (
+    f"anvilary-workbench-payload-{version}-linux-{arch}.tar.gz"
+)
+
+payload = find_asset(
+    lambda name: name == expected_payload
+)
+
+deb = find_asset(
+    lambda name: re.fullmatch(
+        rf"workbench-electron-[0-9]+\.[0-9]+\.[0-9]+_{arch}\.deb",
+        name,
+    ) is not None,
+    required=False,
+)
+
+sums = find_asset(
+    lambda name: name == "SHA256SUMS.txt"
+)
+
+latest = find_asset(
+    lambda name: name == "latest-linux.json",
+    required=False,
+)
+
+for value in (
+    tag,
+    payload[0],
+    payload[1],
+    deb[0],
+    deb[1],
+    sums[1],
+    latest[1],
+):
+    print(value)
+PY_META
+
+  {
+    IFS= read -r RELEASE_TAG
+    IFS= read -r PAYLOAD_NAME
+    IFS= read -r PAYLOAD_URL
+    IFS= read -r DEB_NAME
+    IFS= read -r DEB_URL
+    IFS= read -r SHA_URL
+    IFS= read -r LATEST_URL
+  } < "$parsed_file"
 
   validate_url "$PAYLOAD_URL"
   validate_url "$SHA_URL"
@@ -344,7 +432,19 @@ PY
   curl_fetch "$SHA_URL" "$sums_path" || wb_i_die "Failed to download SHA256SUMS.txt."
 
   lookup_sha() {
-    awk -v target="$1" '{ f=$2; sub(/^\*/, "", f); if (f == target) { print tolower($1); exit } }' "$sums_path"
+    awk -v target="$1" '
+      {
+        f=$2
+        sub(/^\*/, "", f)
+        if (f == target) {
+          digest=tolower($1)
+          count++
+        }
+      }
+      END {
+        if (count == 1) print digest
+      }
+    ' "$sums_path"
   }
 
   verify_sha256() {
@@ -381,9 +481,30 @@ PY
   [ -z "$RELEASE_TAG" ] || [ "$payload_tag" = "$RELEASE_TAG" ] ||
     wb_i_die "Release metadata mismatch: API tag '$RELEASE_TAG' does not match verified payload tag '$payload_tag'."
 
+  # Acquire the canonical lifecycle lock before modifying installation state.
+  require_cmd flock
+  update_lock="${WORKBENCH_UPDATE_LOCK:-${MAW_UPDATE_LOCK:-$state_dir/update.lock}}"
+  (umask 077; mkdir -p "$state_dir" "$(dirname -- "$update_lock")")
+  exec 9>>"$update_lock"
+  flock -n 9 || wb_i_die 'Another Workbench install, update, or uninstall is already in progress.'
+
+  payload_desktop_ev=$("$staged_node" -e '
+    const pkg = JSON.parse(
+      require("fs").readFileSync(process.argv[1], "utf8")
+    );
+    process.stdout.write(pkg.devDependencies?.electron || "");
+  ' "$inspect_dir/packages/desktop/package.json")
+
+  [ "$payload_desktop_ev" = "$expected_deb_ev" ] ||
+    wb_i_die "Electron version mismatch between release metadata and desktop package."
+
+  if [ -n "${DEB_NAME:-}" ]; then
+    [ "$DEB_NAME" = "workbench-electron-${expected_deb_ev}_${ARCH}.deb" ] ||
+      wb_i_die "Electron runtime asset does not match the verified payload."
+  fi
+
   # 4. Verify or install versioned Electron system runtime (.deb) BEFORE staging user payload.
   if [ "$HEADLESS" != "1" ]; then
-    rm -f "$state_dir/headless" 2>/dev/null || true
     electron_needed=0
     if ! "$staged_node" -e '
       const { assertRuntime } = await import(process.argv[1]);
@@ -467,7 +588,7 @@ PY
             ;;
         esac
       done
-      if grep -Eq '^(Pre-Depends|Breaks|Replaces|Conflicts):' "$deb_ctrl_dir/control"; then
+      if grep -Eiq '^(Pre-Depends|Breaks|Replaces|Conflicts):' "$deb_ctrl_dir/control"; then
         wb_i_die "Unexpected package relationship header in ${DEB_NAME} control file."
       fi
       for _ms in postinst postrm; do
@@ -506,9 +627,10 @@ esac"
       else
         require_cmd sudo
         wb_i_log "Installing verified Electron runtime package via sudo apt-get..."
-        if [ -t 0 ]; then
-          sudo apt-get update -qq || true
-          sudo apt-get install -y --no-install-recommends "$deb_path"
+        if ( : </dev/tty ) 2>/dev/null; then
+          sudo -v </dev/tty || wb_i_die "Administrator authorization failed."
+          sudo apt-get update -qq </dev/tty || true
+          sudo apt-get install -y --no-install-recommends "$deb_path" </dev/tty
         else
           sudo -n apt-get install -y --no-install-recommends "$deb_path" || \
             wb_i_die "Electron runtime installation requires sudo privileges. Re-run interactively or install ${DEB_NAME} with sudo apt-get install."
@@ -517,20 +639,11 @@ esac"
     else
       wb_i_log "Matching system Electron runtime already verified; keeping existing runtime untouched."
     fi
-  else
-    install -d -m 700 "$state_dir"
-    printf 'headless\n' > "$state_dir/headless"
   fi
 
-  # 5. Acquire canonical exclusive update lock (${WORKBENCH_UPDATE_LOCK:-$state_dir/update.lock}) before mutating state.
+  # 5. Prepare installation directories while holding the lifecycle lock.
   install -d -m 700 "$state_dir" "$state_dir/releases" "$lib_dir" "${XDG_STATE_HOME:-$HOME/.local/state}/workbench/logs"
   install -d "$bin_dir"
-  update_lock="${WORKBENCH_UPDATE_LOCK:-${MAW_UPDATE_LOCK:-$state_dir/update.lock}}"
-  mkdir -p "$(dirname -- "$update_lock")"
-  if command -v flock >/dev/null 2>&1; then
-    exec 9>>"$update_lock"
-    flock -n 9 || wb_i_die 'Another Workbench install, update, or uninstall is already in progress.'
-  fi
 
   target_commit=$("$staged_node" -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).commit)' "$inspect_dir/.workbench-release-template.json")
   ts=$(date -u +"%Y%m%d%H%M%S")
@@ -557,7 +670,9 @@ esac"
 
   wb_i_log "Staging release ${release_id} (${RELEASE_TAG}) into user release store..."
   headless_arg=""
-  [ "$HEADLESS" = "1" ] && headless_arg="--headless"
+  if [ "$HEADLESS" = "1" ] || [ -n "${WORKBENCH_DEB_EXTRACT_ROOT:-}" ]; then
+    headless_arg="--headless"
+  fi
   WORKBENCH_STATE_DIR="$state_dir" "$staged_node" "$inspect_dir/scripts/workbench/binary-stage.mjs" \
     --tarball "$payload_path" \
     --release-id "$release_id" \
@@ -566,85 +681,96 @@ esac"
     --sha256 "$(lookup_sha "$PAYLOAD_NAME")" \
     ${headless_arg:+"$headless_arg"} >/dev/null
 
-  # Refresh CLI, lifecycle helpers, and node-exec from the verified staged release.
-  wb_scripts="$candidate_dir/scripts/workbench"
-  for _f in lib.sh control.mjs service-readiness.mjs desktop-runtime.mjs desktop-launch.mjs binary-stage.mjs workbench.service; do
-    install -m 644 "$wb_scripts/$_f" "$lib_dir/$_f"
-  done
-  install -m 644 "$candidate_dir/packages/shared/src/workbench-env.mjs" "$lib_dir/env.mjs"
-  for _f in migrate-identity.mjs migrate-config.mjs; do
-    install -m 644 "$wb_scripts/$_f" "$lib_dir/$_f"
-  done
-  install -d -m 755 "$lib_dir/pty-host"
-  install -m 644 "$wb_scripts/pty-host/workbench-ptyd.service" "$lib_dir/workbench-ptyd.service"
-  install -m 644 "$wb_scripts/pty-host/workbench-ptyd.service" "$lib_dir/pty-host/workbench-ptyd.service"
-  for _f in node-exec update.sh restart-helper.sh render-unit.sh render-ptyd-unit.sh activate-guard.sh anvi-bench workbench; do
-    install -m 755 "$wb_scripts/$_f" "$lib_dir/$_f"
-  done
-  for _cli in anvi-bench workbench; do
-    install -m 755 "$wb_scripts/$_cli" "$bin_dir/$_cli"
-  done
-
-  desktop_ev=$("$staged_node" -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).electronVersion)' "$candidate_dir/.workbench-release-meta.json")
-  printf '%s' "$desktop_ev" > "$lib_dir/desktop-runtime-version.tmp" && mv -f "$lib_dir/desktop-runtime-version.tmp" "$lib_dir/desktop-runtime-version"
-  printf '1\n' > "$lib_dir/desktop-launcher-api"
-  printf '2\n' > "$lib_dir/activation-helper-api.tmp" && mv -f "$lib_dir/activation-helper-api.tmp" "$lib_dir/activation-helper-api"
-  printf 'release\n' > "$state_dir/channel"
+  # Commit installation mode only after successful payload staging.
+  if [ "$HEADLESS" = "1" ]; then
+    printf 'headless\n' > "$state_dir/headless"
+  elif [ "$was_installed" -eq 0 ]; then
+    rm -f -- "$state_dir/headless"
+  fi
 
   # Preserve existing source node_path if transitioning from a source install, so rollback to old source releases works.
   if [ ! -f "$state_dir/node_path" ] && command -v node >/dev/null 2>&1; then
-    printf '%s\n' "$(command -v node)" > "$state_dir/node_path"
+    _sys_node=$(command -v node)
+    case "$_sys_node" in
+      "$state_dir/releases"/*/runtime/node/bin/node|*/node-exec) ;;
+      *) printf '%s\n' "$_sys_node" > "$state_dir/node_path" ;;
+    esac
   fi
 
-  # Set staged or initial current pointer atomically via lib.sh before rendering units so node-exec resolves cleanly.
-  . "$lib_dir/lib.sh"
+  printf 'release\n' > "$state_dir/channel"
+
+  # Set staged or initial current pointer atomically via candidate lib.sh.
+  . "$candidate_dir/scripts/workbench/lib.sh"
   wb_init_paths
   if [ "$was_installed" -eq 0 ]; then
+    WORKBENCH_SYNC_HELPERS=1 wb_sync_release_helpers "$candidate_dir" 0
     wb_set_pointer current "$candidate_dir"
     wb_log initial-release release "$release_id" commit "$target_commit"
+
+    # Render systemd user units pointing at node-exec (never restarting active workbench-ptyd).
+    install -d "$unit_dir"
+    WORKBENCH_STATE_DIR="$state_dir" WORKBENCH_BIN_DIR="$bin_dir" WORKBENCH_NODE_BIN="$lib_dir/node-exec" WORKBENCH_RUNTIME_NAME="$runtime_name" \
+      /bin/sh "$lib_dir/render-unit.sh" > "$unit_dir/$unit_name.tmp" && mv -f "$unit_dir/$unit_name.tmp" "$unit_dir/$unit_name"
+    chmod 644 "$unit_dir/$unit_name"
+
+    WORKBENCH_STATE_DIR="$state_dir" WORKBENCH_BIN_DIR="$bin_dir" WORKBENCH_NODE_BIN="$lib_dir/node-exec" WORKBENCH_PTYD_RUNTIME_NAME="$ptyd_runtime_name" \
+      /bin/sh "$lib_dir/render-ptyd-unit.sh" > "$unit_dir/$ptyd_unit_name.tmp" && mv -f "$unit_dir/$ptyd_unit_name.tmp" "$unit_dir/$ptyd_unit_name"
+    chmod 644 "$unit_dir/$ptyd_unit_name"
+
+    # Install/refresh desktop icons & launcher entry on non-headless installs.
+    if [ "$HEADLESS" != "1" ]; then
+      wb_refresh_desktop_assets "$candidate_dir" "$bin_dir/anvi-bench"
+    fi
+
+    if [ "${WORKBENCH_SKIP_SYSTEMD:-0}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
+      wb_sctl daemon-reload || true
+      if [ "$HEADLESS" != "1" ]; then
+        wb_sctl enable "$unit_name" "$ptyd_unit_name" >/dev/null 2>&1 || true
+      fi
+    fi
+
+    if [ "$NO_START" -eq 0 ] && [ "${WORKBENCH_SKIP_SYSTEMD:-0}" != "1" ]; then
+      exec 9>&- 2>/dev/null || true
+      wb_i_log "Activating and verifying Anvilary Workbench (${RELEASE_TAG})..."
+      _force_arg=""
+      [ "$FORCE_RESTART" -eq 1 ] && _force_arg="--force"
+      "$bin_dir/anvi-bench" start ${_force_arg:+"$_force_arg"}
+      "$bin_dir/anvi-bench" --version
+      "$bin_dir/anvi-bench" status
+    else
+      exec 9>&- 2>/dev/null || true
+      "$bin_dir/anvi-bench" --version || true
+      wb_i_log "Staged successfully (--no-start or systemd skipped). Activate with: ${bin_dir}/anvi-bench start"
+    fi
   else
     wb_set_pointer staged "$candidate_dir"
     wb_log stage-success release "$release_id" commit "$target_commit" replaced ""
-  fi
 
-  # Render systemd user units pointing at node-exec (never restarting active workbench-ptyd).
-  install -d "$unit_dir"
-  WORKBENCH_STATE_DIR="$state_dir" WORKBENCH_BIN_DIR="$bin_dir" WORKBENCH_NODE_BIN="$lib_dir/node-exec" WORKBENCH_RUNTIME_NAME="$runtime_name" \
-    /bin/sh "$lib_dir/render-unit.sh" > "$unit_dir/$unit_name.tmp" && mv -f "$unit_dir/$unit_name.tmp" "$unit_dir/$unit_name"
-  chmod 644 "$unit_dir/$unit_name"
-
-  WORKBENCH_STATE_DIR="$state_dir" WORKBENCH_BIN_DIR="$bin_dir" WORKBENCH_NODE_BIN="$lib_dir/node-exec" WORKBENCH_PTYD_RUNTIME_NAME="$ptyd_runtime_name" \
-    /bin/sh "$lib_dir/render-ptyd-unit.sh" > "$unit_dir/$ptyd_unit_name.tmp" && mv -f "$unit_dir/$ptyd_unit_name.tmp" "$unit_dir/$ptyd_unit_name"
-  chmod 644 "$unit_dir/$ptyd_unit_name"
-
-  # Install/refresh desktop icons & launcher entry on non-headless installs.
-  if [ "$HEADLESS" != "1" ]; then
-    wb_refresh_desktop_assets "$candidate_dir" "$bin_dir/anvi-bench"
-  fi
-
-  if [ "${WORKBENCH_SKIP_SYSTEMD:-0}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
-    wb_sctl daemon-reload || true
-    if [ "$HEADLESS" != "1" ]; then
-      wb_sctl enable "$unit_name" "$ptyd_unit_name" >/dev/null 2>&1 || true
-    fi
-  fi
-
-  if [ "$NO_START" -eq 0 ] && [ "${WORKBENCH_SKIP_SYSTEMD:-0}" != "1" ]; then
-    exec 9>&- 2>/dev/null || true
-    wb_i_log "Activating and verifying Anvilary Workbench (${RELEASE_TAG})..."
-    _force_arg=""
-    [ "$FORCE_RESTART" -eq 1 ] && _force_arg="--force"
-    if [ "$was_installed" -eq 0 ]; then
-      "$bin_dir/anvi-bench" start ${_force_arg:+"$_force_arg"}
+    if [ "$NO_START" -eq 0 ] && [ "${WORKBENCH_SKIP_SYSTEMD:-0}" != "1" ]; then
+      exec 9>&- 2>/dev/null || true
+      wb_i_log "Activating and verifying Anvilary Workbench (${RELEASE_TAG})..."
+      _force_arg=""
+      [ "$FORCE_RESTART" -eq 1 ] && _force_arg="--force"
+      WORKBENCH_SYNC_HELPERS=1 "$candidate_dir/scripts/workbench/anvi-bench" restart ${_force_arg:+"$_force_arg"}
+      if [ "$HEADLESS" != "1" ]; then
+        rm -f -- "$state_dir/headless"
+        wb_refresh_desktop_assets "$candidate_dir" "$bin_dir/anvi-bench"
+        if command -v systemctl >/dev/null 2>&1; then
+          wb_sctl enable "$unit_name" "$ptyd_unit_name" >/dev/null 2>&1 || true
+        fi
+      fi
+      "$bin_dir/anvi-bench" --version
+      "$bin_dir/anvi-bench" status
     else
-      "$bin_dir/anvi-bench" restart ${_force_arg:+"$_force_arg"}
+      if [ ! -f "$lib_dir/lib.sh" ] || ! grep -Fq 'wb_sync_release_helpers' "$lib_dir/lib.sh" 2>/dev/null; then
+        _preserve_dv=0
+        [ -f "$lib_dir/desktop-runtime-version" ] && _preserve_dv=1
+        WORKBENCH_SYNC_HELPERS=1 wb_sync_release_helpers "$candidate_dir" "$_preserve_dv"
+      fi
+      exec 9>&- 2>/dev/null || true
+      [ ! -x "$bin_dir/anvi-bench" ] || "$bin_dir/anvi-bench" --version || true
+      wb_i_log "Staged successfully (--no-start or systemd skipped). Activate with: ${bin_dir}/anvi-bench restart"
     fi
-    "$bin_dir/anvi-bench" --version
-    "$bin_dir/anvi-bench" status
-  else
-    exec 9>&- 2>/dev/null || true
-    "$bin_dir/anvi-bench" --version || true
-    wb_i_log "Staged successfully (--no-start or systemd skipped). Activate with: ${bin_dir}/anvi-bench start (or restart)"
   fi
 
   case ":${PATH}:" in

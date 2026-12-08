@@ -7,8 +7,9 @@ does not activate a staged release. `pnpm desktop` starts a development fixture.
 
 ## Update an existing installation
 
-The command helpers and launcher assets live outside the release directory.
-For this release, install their update once from the reviewed source checkout:
+For packaged installations (`v0.9.0+`), `anvi-bench update` stages new releases without altering the running release's lifecycle helpers or desktop runtime version, and `anvi-bench restart` (or `anvi-bench rollback`) automatically syncs helpers, launchers, systemd unit wrappers (`node-exec`), and desktop assets only after the target release passes authenticated readiness verification.
+
+When updating an older pre-release source checkout whose installed helpers predate automatic helper syncing, install the helper update once from the reviewed source checkout or run `scripts/install/install.sh`:
 
 ```sh
 sh scripts/workbench/install.sh --integrate-desktop

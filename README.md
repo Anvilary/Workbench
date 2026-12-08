@@ -15,7 +15,7 @@ An open-source product from [Anvilary Tools](https://anvilary.tools).
 **English** · [Español](README.es.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru.md) · [한국어](README.ko.md) · [Français](README.fr.md) · [Deutsch](README.de.md)
 
 > [!NOTE]
-> **`v0.9.0` is the first official Anvilary Workbench release.** Following publication and acceptance, Workbench enters maintenance mode (bug fixes, security updates, and stability maintenance rather than continuous feature expansion). Local repository documentation covers the `v0.9.0` Linux desktop installer (`https://anvilary.tools/workbench/install.sh` goes live once `v0.9.0` is published and the website endpoint is deployed).
+> **`v0.9.0` is the first official Anvilary Workbench release.** Following publication and acceptance, Workbench transitions to maintenance mode (focusing on security updates, data-loss risks, reliability regressions, installation and update defects, essential dependency maintenance, and important compatibility issues rather than continuous feature expansion). Local repository documentation covers the `v0.9.0` Linux desktop installer (`https://anvilary.tools/workbench/install.sh` resolves to the official GitHub Release installer once `v0.9.0` is published and the website endpoint is deployed).
 
 ---
 
@@ -96,7 +96,7 @@ Leave Workbench running on your host machine and reach it over a private SSH tun
 
 ## Supported Platforms and Prerequisites
 
-- **Linux Desktop Workstation (`v0.9.0` Qualified Target)**: **Ubuntu 24.04 LTS (`x86_64` / `amd64`)** and compatible **Ubuntu 24.04+ desktop releases** (`GLIBC >= 2.39`, AppArmor `abi/4.0`, X11 or Wayland with `systemd --user`, `dpkg`/`apt-get`). Earlier Ubuntu releases (such as `22.04`) and `Debian` are not claimed supported unless separately qualified. Standalone GitHub Release artifacts include the bundled Node.js runtime and prebuilt native `node-pty`, so end users do **not** need Git, Node.js, pnpm, Python, or a C++ compiler.
+- **Linux Desktop Workstation (`v0.9.0` Qualified Target)**: **Ubuntu 24.04 LTS (`x86_64` / `amd64`)** and compatible **Ubuntu 24.04+ desktop releases** (`GLIBC >= 2.39`, AppArmor `abi/4.0`, X11 or Wayland with `systemd --user`, `dpkg`/`apt-get`). Earlier Ubuntu releases (such as `22.04`) and `Debian` are not claimed supported unless separately qualified. Standalone GitHub Release artifacts include the bundled Node.js runtime and prebuilt native `node-pty`, requiring Python 3 and standard Linux utilities (`curl`, `tar`, `gzip`, `sha256sum`, `flock`, `dpkg`/`apt-get`, `sudo`, `systemd`) on user hosts without needing Git, Node.js, pnpm, or a C++ compiler.
 - **Headless Web Server / CLI Package (Windows, macOS, Linux)**: The headless Node.js package runs on Node.js 20+ (validated in CI across Linux, macOS, and Windows). Native Windows and macOS Electron desktop installers are **not** shipped.
 - **Source Development Checkouts**: Contributors building locally from Git use **Node.js >= 22.12** (`22.13+` for full local checks) and **pnpm 12** (`corepack enable`).
 - **AI Coding CLIs (Optional)**: Install your preferred CLIs (`claude`, `codex`, `opencode`, `agy`, `pi`) on your `PATH`.

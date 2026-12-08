@@ -637,7 +637,7 @@ const srv = http.createServer((req, res) => {
         { name: 'SHA256SUMS.txt', browser_download_url: 'https://evil.example.com/SHA256SUMS.txt' }
       ]
     }));
-  } else {
+  } else if (mode === 'bad-name') {
     res.end(JSON.stringify({
       tag_name: 'v0.9.0',
       assets: [
@@ -645,6 +645,55 @@ const srv = http.createServer((req, res) => {
         { name: 'SHA256SUMS.txt', browser_download_url: 'https://github.com/Anvilary/Workbench/releases/download/v0.9.0/SHA256SUMS.txt' }
       ]
     }));
+  } else {
+    const payload = {
+      name: 'anvilary-workbench-payload-0.9.0-linux-amd64.tar.gz',
+      browser_download_url:
+        'https://github.com/Anvilary/Workbench/releases/download/v0.9.0/anvilary-workbench-payload-0.9.0-linux-amd64.tar.gz',
+    };
+
+    const data = {
+      tag_name: 'v0.9.0',
+      draft: false,
+      prerelease: false,
+      assets: [
+        payload,
+        {
+          name: 'SHA256SUMS.txt',
+          browser_download_url:
+            'https://github.com/Anvilary/Workbench/releases/download/v0.9.0/SHA256SUMS.txt',
+        },
+      ],
+    };
+
+    switch (mode) {
+      case 'draft':
+        data.draft = true;
+        break;
+      case 'prerelease':
+        data.prerelease = true;
+        break;
+      case 'bad-tag':
+        data.tag_name = 'invalid-tag';
+        break;
+      case 'wrong-version':
+        data.tag_name = 'v0.9.1';
+        break;
+      case 'wrong-payload':
+        payload.name = 'anvilary-workbench-payload-0.9.1-linux-amd64.tar.gz';
+        break;
+      case 'duplicate-payload':
+        data.assets.push({ ...payload });
+        break;
+      case 'invalid-url':
+        payload.browser_download_url += String.fromCharCode(10) + 'invalid';
+        break;
+      case 'backslash-url':
+        payload.browser_download_url += String.fromCharCode(92) + 'invalid';
+        break;
+    }
+
+    res.end(JSON.stringify(data));
   }
 });
 srv.listen(0, '127.0.0.1', () => fs.writeFileSync(portFile, String(srv.address().port)));
@@ -652,7 +701,7 @@ setTimeout(() => process.exit(0), 10000).unref();
 EOF
 install_script="$repo_dir/scripts/install/install.sh"
 if (
-  for m in bad-host bad-name; do
+  for m in bad-host bad-name draft prerelease bad-tag wrong-version wrong-payload duplicate-payload invalid-url backslash-url; do
     pf="$td/port-$m"
     "$node_bin" "$td/api-mock" "$pf" "$m" &
     mpid=$!
@@ -661,7 +710,8 @@ if (
     if WORKBENCH_ALLOW_LOCALHOST_HTTP=1 WORKBENCH_GITHUB_API_BASE="http://127.0.0.1:$port" \
        WORKBENCH_OVERRIDE_UNAME_S=Linux WORKBENCH_OVERRIDE_UNAME_M=x86_64 \
        WORKBENCH_OS_RELEASE_FILE=/etc/os-release WORKBENCH_ALLOW_UNQUALIFIED_DISTRO=1 \
-       HOME="$td/h-$m" /bin/sh "$install_script" --dry-run >/dev/null 2>&1; then
+       HOME="$td/h-$m" /bin/sh "$install_script" --version v0.9.0 --dry-run >/dev/null 2>&1; then
+      printf 'Unexpected installer acceptance: %s\n' "$m" >&2
       kill "$mpid" 2>/dev/null || true
       exit 1
     fi
@@ -890,7 +940,8 @@ EOF
           XDG_CONFIG_HOME="$td/home/.config" XDG_DATA_HOME="$td/home/.local/share" XDG_STATE_HOME="$td/home/.local/state" \
           WORKBENCH_STATE_DIR="$td/home/.local/share/workbench" WORKBENCH_LIB_DIR="$td/home/.local/lib/workbench" WORKBENCH_BIN_DIR="$td/home/.local/bin" \
           HOME="$td/home" /bin/sh "$install_script" --headless --no-start 2>&1 || true)
-        printf '%s' "$lock_out" | grep -Fq 'Another Workbench install, update, or uninstall is already in progress.'
+        printf '%s' "$lock_out" | grep -Fq 'Another Workbench install, update, or uninstall is already in progress.' &&
+          [ ! -e "$td/home/.local/share/workbench/headless" ]
       ) && rc_test=0 || rc_test=1
       kill "$mpid" 2>/dev/null || true
       wait "$mpid" 2>/dev/null || true
@@ -904,6 +955,144 @@ EOF
     kill "$mpid" 2>/dev/null || true
     wait "$mpid" 2>/dev/null || true
     fail "install.sh should reject modified maintainer scripts before extracting/installing .deb: $err_out"
+  fi
+else
+  ok
+fi
+
+# ---- Test 31: Released-product lifecycle regressions ----
+begin "31. released-product metadata, staged activation and uninstall safety"
+if "$node_bin" "$script_dir/release-lifecycle.test.mjs"; then
+  ok
+else
+  fail "Released-product lifecycle regressions failed"
+fi
+
+# ---- Test 32: install.sh positive control and localhost userinfo URL rejection ----
+begin "32. install.sh accepts valid release metadata/.deb and rejects localhost userinfo URLs"
+if command -v dpkg-deb >/dev/null 2>&1; then
+  td=$(make_test_dir)
+  paydir="$td/pay"
+  mkdir -p "$paydir/packages/server/dist" "$paydir/packages/web/dist" "$paydir/packages/desktop/assets/icons" \
+    "$paydir/packages/shared/src" "$paydir/scripts/workbench/pty-host" "$paydir/runtime/node/bin"
+  printf 'console.log(1);\n' > "$paydir/packages/server/dist/index.mjs"
+  printf 'console.log(1);\n' > "$paydir/packages/server/dist/ptyd.mjs"
+  printf 'console.log(1);\n' > "$paydir/packages/server/dist/terminal-state.mjs"
+  mkdir -p "$paydir/packages/server/node_modules/node-pty"
+  printf 'module.exports = {};\n' > "$paydir/packages/server/node_modules/node-pty/index.js"
+  printf '<html></html>\n' > "$paydir/packages/web/dist/index.html"
+  printf 'console.log(1);\n' > "$paydir/packages/desktop/main.mjs"
+  printf '{"devDependencies":{"electron":"99.0.0"}}\n' > "$paydir/packages/desktop/package.json"
+  printf '{"version":"0.9.0"}\n' > "$paydir/package.json"
+  printf '{"schemaVersion":1,"format":"binary","schema":3,"supervisor":true,"version":"0.9.0","tag":"v0.9.0","commit":"abcdef1","electronVersion":"99.0.0","nodeVersion":"%s","nodeModuleVersion":"%s","arch":"amd64","builtAt":"2026-01-01T00:00:00.000Z"}\n' \
+    "$("$node_bin" -p 'process.versions.node')" "$("$node_bin" -p 'process.versions.modules')" > "$paydir/.workbench-release-template.json"
+  cp "$node_bin" "$paydir/runtime/node/bin/node"
+  chmod +x "$paydir/runtime/node/bin/node"
+  cp "$script_dir"/*.mjs "$script_dir"/*.sh "$script_dir"/anvi-bench "$script_dir"/workbench "$script_dir"/node-exec "$script_dir"/workbench.service "$paydir/scripts/workbench/" 2>/dev/null || true
+  cp "$script_dir/pty-host/workbench-ptyd.service" "$paydir/scripts/workbench/pty-host/workbench-ptyd.service"
+  cp "$repo_dir/packages/shared/src/workbench-env.mjs" "$paydir/packages/shared/src/"
+  tarball="$td/anvilary-workbench-payload-0.9.0-linux-amd64.tar.gz"
+  tar --sort=name --owner=0 --group=0 --numeric-owner -czf "$tarball" -C "$paydir" .
+
+  debstage="$td/deb"
+  mkdir -p "$debstage/DEBIAN" "$debstage/opt/workbench-electron/99.0.0" "$debstage/etc/apparmor.d"
+  chmod 0755 "$debstage" "$debstage/DEBIAN" "$debstage/opt" "$debstage/opt/workbench-electron" "$debstage/opt/workbench-electron/99.0.0" "$debstage/etc" "$debstage/etc/apparmor.d"
+  printf '#!/bin/sh\necho ok\n' > "$debstage/opt/workbench-electron/99.0.0/chrome-sandbox"
+  chmod 4755 "$debstage/opt/workbench-electron/99.0.0/chrome-sandbox"
+  printf '# profile\n' > "$debstage/etc/apparmor.d/workbench-electron-99.0.0"
+  cat > "$debstage/DEBIAN/control" << 'EOF'
+Package: workbench-electron-99-0-0
+Version: 99.0.0
+Architecture: amd64
+Maintainer: Test <t@example.com>
+Description: Test runtime
+EOF
+  cat > "$debstage/DEBIAN/postinst" << 'EOF'
+#!/bin/sh
+set -e
+case "$1" in
+  configure)
+    if command -v apparmor_parser >/dev/null 2>&1 && test -w /sys/kernel/security/apparmor/.load && test -f /etc/apparmor.d/workbench-electron-99.0.0; then
+      apparmor_parser -r /etc/apparmor.d/workbench-electron-99.0.0
+    fi
+    ;;
+esac
+EOF
+  cat > "$debstage/DEBIAN/postrm" << 'EOF'
+#!/bin/sh
+set -e
+case "$1" in
+  remove|purge)
+    if command -v apparmor_parser >/dev/null 2>&1 && test -w /sys/kernel/security/apparmor/.remove; then
+      printf 'profile workbench-electron-%s {}\n' '99.0.0' | apparmor_parser -R >/dev/null 2>&1 || true
+    fi
+    ;;
+esac
+EOF
+  chmod 755 "$debstage/DEBIAN/postinst" "$debstage/DEBIAN/postrm"
+  debfile="$td/workbench-electron-99.0.0_amd64.deb"
+  dpkg-deb --root-owner-group --build "$debstage" "$debfile" >/dev/null
+
+  p_sha=$(sha256sum "$tarball" | awk '{print $1}')
+  d_sha=$(sha256sum "$debfile" | awk '{print $1}')
+  printf '%s  %s\n%s  %s\n' "$p_sha" "$(basename "$tarball")" "$d_sha" "$(basename "$debfile")" > "$td/SHA256SUMS.txt"
+
+  cat > "$td/pos-mock" << 'EOF'
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const td = process.argv[2];
+const portFile = process.argv[3];
+const srv = http.createServer((req, res) => {
+  if (req.url === '/repos/Anvilary/Workbench/releases/latest') {
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({
+      tag_name: 'v0.9.0',
+      draft: false,
+      prerelease: false,
+      assets: [
+        { name: 'anvilary-workbench-payload-0.9.0-linux-amd64.tar.gz', browser_download_url: `http://127.0.0.1:${srv.address().port}/anvilary-workbench-payload-0.9.0-linux-amd64.tar.gz` },
+        { name: 'workbench-electron-99.0.0_amd64.deb', browser_download_url: `http://127.0.0.1:${srv.address().port}/workbench-electron-99.0.0_amd64.deb` },
+        { name: 'SHA256SUMS.txt', browser_download_url: `http://127.0.0.1:${srv.address().port}/SHA256SUMS.txt` }
+      ]
+    }));
+    return;
+  }
+  const f = path.join(td, path.basename(req.url));
+  if (fs.existsSync(f)) { res.end(fs.readFileSync(f)); return; }
+  res.statusCode = 404; res.end();
+});
+srv.listen(0, '127.0.0.1', () => fs.writeFileSync(portFile, String(srv.address().port)));
+setTimeout(() => process.exit(0), 15000).unref();
+EOF
+  pf="$td/port-pos"
+  "$node_bin" "$td/pos-mock" "$td" "$pf" &
+  mpid=$!
+  i=0; while [ ! -s "$pf" ] && [ "$i" -lt 40 ]; do sleep 0.05; i=$((i+1)); done
+  port=$(cat "$pf")
+  pos_rc=0
+  WORKBENCH_ALLOW_LOCALHOST_HTTP=1 WORKBENCH_GITHUB_API_BASE="http://127.0.0.1:$port" \
+    WORKBENCH_OVERRIDE_UNAME_S=Linux WORKBENCH_OVERRIDE_UNAME_M=x86_64 \
+    WORKBENCH_OS_RELEASE_FILE=/etc/os-release WORKBENCH_ALLOW_UNQUALIFIED_DISTRO=1 \
+    WORKBENCH_DEB_EXTRACT_ROOT="$td/extracted" WORKBENCH_SKIP_SYSTEMD=1 \
+    XDG_CONFIG_HOME="$td/home/.config" XDG_DATA_HOME="$td/home/.local/share" XDG_STATE_HOME="$td/home/.local/state" \
+    WORKBENCH_STATE_DIR="$td/home/.local/share/workbench" WORKBENCH_LIB_DIR="$td/home/.local/lib/workbench" WORKBENCH_BIN_DIR="$td/home/.local/bin" \
+    HOME="$td/home" /bin/sh "$install_script" --no-start >/dev/null 2>&1 || pos_rc=$?
+  kill "$mpid" 2>/dev/null || true
+  wait "$mpid" 2>/dev/null || true
+
+  userinfo_out=$(WORKBENCH_ALLOW_LOCALHOST_HTTP=1 WORKBENCH_GITHUB_API_BASE="http://127.0.0.1:80@evil.example" \
+    WORKBENCH_OVERRIDE_UNAME_S=Linux WORKBENCH_OVERRIDE_UNAME_M=x86_64 \
+    WORKBENCH_OS_RELEASE_FILE=/etc/os-release WORKBENCH_ALLOW_UNQUALIFIED_DISTRO=1 \
+    HOME="$td/home-ui" /bin/sh "$install_script" --dry-run 2>&1 || true)
+
+  if [ "$pos_rc" -eq 0 ] &&
+     [ -f "$td/extracted/opt/workbench-electron/99.0.0/chrome-sandbox" ] &&
+     [ -L "$td/home/.local/share/workbench/current" ] &&
+     printf '%s' "$userinfo_out" | grep -Fq 'Refusing userinfo in localhost URL'; then
+    ok
+  else
+    fail "Positive control or localhost userinfo rejection failed (pos_rc=$pos_rc, userinfo_out=$userinfo_out)"
   fi
 else
   ok

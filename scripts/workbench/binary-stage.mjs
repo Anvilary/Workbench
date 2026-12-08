@@ -262,7 +262,9 @@ async function inspectTarGzAndExtractTemplate(tarGzPath) {
     template?.schemaVersion !== 1 ||
     template?.format !== 'binary' ||
     template?.supervisor !== true ||
-    !/^\d+\.\d+\.\d+/.test(template?.version || '') ||
+    typeof template?.version !== 'string' ||
+    !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(template.version) ||
+    template.tag !== `v${template.version}` ||
     !/^[a-f0-9]{7,40}$/.test(template?.commit || '') ||
     !/^\d+\.\d+\.\d+$/.test(template?.electronVersion || '') ||
     template?.arch !== hostArch
@@ -376,6 +378,7 @@ async function main() {
       version: template.version,
       tag: template.tag,
       commit: template.commit,
+      payloadSha256: opts.expectedSha256 || null,
       ref: opts.ref || template.tag,
       channel: 'approved',
       format: 'binary',

@@ -1,6 +1,6 @@
 # Install
 
-How to install Anvilary Workbench as a managed systemd user service on Linux. Release builds come from [GitHub Releases](https://github.com/Anvilary/Workbench/releases) via `scripts/install/install.sh` (requiring no Git, Node.js, pnpm, or compiler on user hosts); source-development checkouts use `scripts/workbench/install.sh`. For the npm/headless or Windows path, see the [root README](../../README.md). The canonical paths used below are defined in [identity migration](../architecture/identity-migration.md).
+How to install Anvilary Workbench as a managed systemd user service on Linux. Release builds come from [GitHub Releases](https://github.com/Anvilary/Workbench/releases) via `scripts/install/install.sh` (requiring Python 3 and standard Linux utilities, but no Git, Node.js, pnpm, or compiler on user hosts); source-development checkouts use `scripts/workbench/install.sh`. For the npm/headless or Windows path, see the [root README](../../README.md). The canonical paths used below are defined in [identity migration](../architecture/identity-migration.md).
 
 ## What gets installed
 

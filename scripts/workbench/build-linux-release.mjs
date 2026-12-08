@@ -26,6 +26,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  realpath,
   rm,
   stat,
   utimes,
@@ -267,6 +268,29 @@ async function main() {
       path.join(payloadDir, 'scripts/workbench/pty-host/workbench-ptyd.service'),
     );
 
+    // Retain the complete license and bundled third-party notices from
+    // the same Node.js distribution that supplies the runtime binary.
+    const nodeExecutable = await realpath(process.execPath);
+    const nodeDistribution = path.dirname(path.dirname(nodeExecutable));
+    const nodeLicensePath = path.join(nodeDistribution, 'LICENSE');
+
+    const nodeLicense = await readFile(nodeLicensePath).catch((err) => {
+      throw new Error(
+        `Cannot locate the complete Node.js distribution license at ${nodeLicensePath}. ` +
+        'Build Linux releases using an official Node.js binary distribution.',
+        { cause: err },
+      );
+    });
+
+    if (nodeLicense.length === 0) {
+      throw new Error('Node.js distribution LICENSE is empty');
+    }
+
+    await writeFile(
+      path.join(payloadDir, 'runtime/node/LICENSE'),
+      nodeLicense,
+    );
+
     // Bundled ABI-matched stripped Node runtime.
     const bundledNodePath = path.join(payloadDir, 'runtime/node/bin/node');
     await cp(process.execPath, bundledNodePath, { dereference: true });
@@ -321,7 +345,7 @@ The exact source revision, build scripts, and packaging recipes for this release
 Version: v${process.versions.node}
 Module ABI: ${process.versions.modules}
 Architecture: ${debArch} (${process.arch})
-License: MIT License (Node.js contributors, V8, libuv, OpenSSL, zlib, and bundled dependencies)
+License and third-party notices: see the accompanying LICENSE file from the bundled Node.js distribution.
 Upstream source: https://nodejs.org/dist/v${process.versions.node}/node-v${process.versions.node}.tar.gz
 `,
     );

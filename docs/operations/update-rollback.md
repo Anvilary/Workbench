@@ -58,10 +58,9 @@ For `anvi-bench start` on an already active service, it verifies `current` again
    unit's MainPID must answer on its token URL **and** report the target's release ID. A unit that enters
    `failed` (e.g. start-limit-hit) is detected immediately; otherwise the timeout is 20 s
    (`WORKBENCH_READY_TIMEOUT`).
-4. Success → `previous := healthy`, `healthy := target`, `staged` cleared, unreferenced releases
-   garbage-collected (one spare kept, `WORKBENCH_KEEP_RELEASES`). Exit 0.
+4. Success → `previous := healthy`, `healthy := target`, `staged` cleared, installed lifecycle helpers/launchers/`desktop-runtime-version` synced from `target` after verification, unreferenced releases garbage-collected (one spare kept, `WORKBENCH_KEEP_RELEASES`). Exit 0.
 5. Failure (including a failing `systemctl restart`) → `staged` cleared (a failed release is never retried
-   implicitly), `current := healthy`, reset-failed, restart, verify the healthy release ID.
+   implicitly), `current := healthy`, unit changes restored if any, reset-failed, restart, verify the healthy release ID (leaving the healthy release's helpers and desktop runtime intact).
    - recovered → exit **2**, "UPDATE FAILED, SERVICE RECOVERED".
    - rollback also failed, or no verified release exists, or the healthy release itself fails → exit **3**,
      "CRITICAL". The helper never loops.

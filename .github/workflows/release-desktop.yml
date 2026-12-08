@@ -4,25 +4,10 @@ name: Release Linux Distribution
 # Completely separate from npm publication (.github/workflows/publish.yml) and never runs on
 # ordinary branch pushes.
 #
-# Triggers:
-#   - Pushing an explicit release tag (`v*`, e.g. `v0.9.0`)
-#   - Manual workflow_dispatch (defaults to publish_release=false to build qualification artifacts only)
+# Manual qualification builds only.
+# Publish the exact qualified artifacts separately after owner approval.
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
-    inputs:
-      publish_release:
-        description: "Publish an immutable GitHub Release (false builds qualification artifacts only)"
-        required: false
-        default: false
-        type: boolean
-      tag_name:
-        description: "Release tag to package (e.g. v0.9.0)"
-        required: false
-        default: ""
-        type: string
 
 permissions: {}
 
@@ -64,18 +49,11 @@ jobs:
       - name: Run privacy gate on tracked source
         run: node .github/scripts/privacy-gate.mjs all
 
-      - name: Verify release tag aligns with package.json
+      - name: Establish exact release source identity
         run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           PKG=$(node -p "require('./package.json').version")
-          if [ "${{ github.ref_type }}" = "tag" ]; then
-            TAG="${GITHUB_REF_NAME#v}"
-            test "$TAG" = "$PKG" || { echo "Tag $GITHUB_REF_NAME ($TAG) != package.json ($PKG)"; exit 1; }
-            echo "RELEASE_TAG=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
-          elif [ -n "${{ inputs.tag_name }}" ]; then
-            echo "RELEASE_TAG=${{ inputs.tag_name }}" >> "$GITHUB_ENV"
-          else
-            echo "RELEASE_TAG=v${PKG}" >> "$GITHUB_ENV"
-          fi
+          echo "RELEASE_TAG=v${PKG}" >> "$GITHUB_ENV"
 
       - run: pnpm install --frozen-lockfile
 
@@ -135,51 +113,10 @@ jobs:
           objdump -T /opt/workbench-electron/*/electron | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -n 10
           ISOLATED_HOME=$(mktemp -d)
           WORKBENCH_STATE_DIR="$ISOLATED_HOME/state" \
-            node scripts/workbench/binary-stage.mjs --tarball "$PWD/$PAYLOAD" --release-id "20260101000000-ci0000" --state-dir "$ISOLATED_HOME/state"
+            node scripts/workbench/binary-stage.mjs --tarball "$PWD/$PAYLOAD" --release-id "$(date -u +%Y%m%d%H%M%S)-$(git rev-parse --short=12 HEAD)" --state-dir "$ISOLATED_HOME/state"
           rm -rf "$ISOLATED_HOME"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linux-release-${{ matrix.arch }}
           path: dist-release/*
-
-  publish-github-release:
-    name: Publish Immutable GitHub Release
-    needs: build-linux-release
-    if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: linux-release-amd64
-          path: release-assets
-
-      - name: Create immutable GitHub Release (fail if tag already exists)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          PKG=$(node -p "require('./package.json').version")
-          TAG="${GITHUB_REF_NAME}"
-          if [ "${{ github.ref_type }}" != "tag" ]; then
-            TAG="${{ inputs.tag_name }}"
-            test -n "$TAG" || TAG="v${PKG}"
-          fi
-          NOTES="release-assets/release-notes-${PKG}.md"
-          test -s "$NOTES" || { echo "Missing release notes $NOTES"; exit 1; }
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Error: release $TAG already exists; refusing to overwrite release assets." >&2
-            exit 1
-          fi
-          gh release create "$TAG" \
-            --title "Anvilary Workbench v${PKG}" \
-            --notes-file "$NOTES" \
-            --target "${{ github.sha }}" \
-            release-assets/install.sh \
-            release-assets/workbench-electron-*.deb \
-            release-assets/anvilary-workbench-payload-*.tar.gz \
-            release-assets/SHA256SUMS.txt \
-            release-assets/latest-linux.json
