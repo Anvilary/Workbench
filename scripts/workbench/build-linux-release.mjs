@@ -196,7 +196,12 @@ async function main() {
       ['--filter', '@anvilary/workbench-server', 'deploy', '--prod', '--legacy', deployDir],
       {
         cwd: root,
-        env: { ...process.env, pnpm_config_node_linker: 'hoisted' },
+        env: {
+          ...process.env,
+          pnpm_config_node_linker: 'hoisted',
+          pnpm_config_side_effects_cache: 'false',
+          npm_config_side_effects_cache: 'false',
+        },
         stdio: 'inherit',
       },
     );
