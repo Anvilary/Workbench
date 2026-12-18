@@ -4,6 +4,15 @@ All notable changes to Anvilary Workbench (extending upstream Agent Workbench hi
 [semantic versioning](https://semver.org); while in `0.x`, a minor version may
 change behavior.
 
+## 0.9.1 - 2026-12-18
+
+Maintenance release fixing hardware FIDO2 / WebAuthn security key authentication with PIN verification on Linux.
+
+### Fixed
+
+- **Hardware FIDO2 security key PIN verification in ChatGPT login**: Separated public WebAuthn assertion parameters (`clientDataHash`, `rpId`, optional `credentialId`) from the PIN stream in `packages/desktop/src/security/webauthn/backend.mjs` by passing assertion parameters to `fido2-assert` via a private temporary `-i <file>` (`0600`, always cleaned up on exit, timeout, error, or abort) and sending only the PIN over `stdin` (never touching disk). Previously, piping both over `stdin` caused glibc's buffered `getline()` to consume the PIN before `readpassphrase()` read raw fd 0, failing immediately with `invalid PIN length` after submitting the PIN popup.
+- **Short PIN retry handling and WebAuthn preload conformance**: Mapped `fido2-assert`'s `invalid PIN length` stderr error to `FIDO_ERR_PIN_INVALID` so short PIN typos trigger the retry flow instead of aborting login; updated `packages/desktop/src/security/webauthn/preload.cjs` to honor pre-aborted `AbortSignal` requests and omit `userHandle` from `PublicKeyCredential.prototype.toJSON().response` when absent.
+
 ## 0.9.0 - 2026-12-07
 
 First official Anvilary Workbench release on Linux (`x86_64`), consolidating the Electron 45.2.0 native browser/split-pane experience, persistent `workbench-ptyd` terminal supervision, reversible tab closure (PR #33 / PR #35), deterministic offline CI fixtures, Destination Picker focus reconciliation (PR #34), and standalone Linux release installation.
