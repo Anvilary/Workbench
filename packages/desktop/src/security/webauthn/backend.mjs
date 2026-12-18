@@ -3,6 +3,9 @@
 // and safe PIN stdin transmission without logging secrets.
 
 import { execFile, spawn } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { promisify } from 'node:util';
 import { base64UrlToBuffer, bufferToBase64Url } from './policy.mjs';
 
@@ -361,15 +364,6 @@ export function executeAssertion({
       return;
     }
 
-    const args = ['-G'];
-    if (isResident) {
-      args.push('-r');
-    }
-    if (pin) {
-      args.push('-v');
-    }
-    args.push(devicePath);
-
     const inputLines = [
       clientDataHash.toString('base64'),
       rpId,
@@ -378,6 +372,41 @@ export function executeAssertion({
       inputLines.push(base64UrlToBuffer(credentialId).toString('base64'));
     }
 
+    const args = ['-G'];
+    if (isResident) {
+      args.push('-r');
+    }
+
+    // When a PIN is required, fido2-assert reads assertion parameters with
+    // buffered stdio (getline) and then reads the PIN via readpassphrase from
+    // raw STDIN_FILENO. Passing both over the same stdin pipe lets stdio drain
+    // the PIN into its internal buffer so readpassphrase sees EOF and fails
+    // with "invalid PIN length". Pass the public assertion parameters via -i so
+    // stdin carries only the PIN (which never touches disk).
+    let inputTempDir = null;
+    const cleanupTempDir = () => {
+      if (!inputTempDir) return;
+      const dirToRemove = inputTempDir;
+      inputTempDir = null;
+      try {
+        rmSync(dirToRemove, { recursive: true, force: true });
+      } catch {}
+    };
+
+    if (pin) {
+      try {
+        inputTempDir = mkdtempSync(path.join(tmpdir(), 'workbench-fido2-'));
+        const inputFilePath = path.join(inputTempDir, 'assert-input');
+        writeFileSync(inputFilePath, inputLines.join('\n') + '\n', { mode: 0o600 });
+        args.push('-v', '-i', inputFilePath);
+      } catch (err) {
+        cleanupTempDir();
+        reject(new Error(`NotAllowedError: Failed to prepare fido2-assert parameters: ${err.message}`));
+        return;
+      }
+    }
+    args.push(devicePath);
+
     let proc;
     try {
       proc = spawnFn('fido2-assert', args, {
@@ -385,6 +414,7 @@ export function executeAssertion({
         stdio: ['pipe', 'pipe', 'pipe'],
       });
     } catch (err) {
+      cleanupTempDir();
       reject(new Error(`NotAllowedError: Could not spawn fido2-assert: ${err.message}`));
       return;
     }
@@ -394,7 +424,6 @@ export function executeAssertion({
     let stdout = '';
     let stderr = '';
     let settled = false;
-    let pinWritten = false;
 
     const killProcessGroup = () => {
       try {
@@ -409,6 +438,7 @@ export function executeAssertion({
       settled = true;
       if (signal) signal.removeEventListener('abort', onAbort);
       killProcessGroup();
+      cleanupTempDir();
       reject(new Error(`NotAllowedError: fido2-assert timed out after ${timeoutMs}ms waiting for security key interaction`));
     }, timeoutMs);
 
@@ -417,6 +447,7 @@ export function executeAssertion({
       settled = true;
       clearTimeout(timer);
       killProcessGroup();
+      cleanupTempDir();
       reject(new Error(CANCELLED_MESSAGE));
     };
 
@@ -429,31 +460,24 @@ export function executeAssertion({
     });
 
     proc.stderr.on('data', chunk => {
-      const text = chunk.toString('utf8');
-      stderr += text;
-
-      // Monitor for PIN prompt from libfido2 readpassphrase fallback
-      if (pin && !pinWritten && stderr.includes('Enter PIN for')) {
-        pinWritten = true;
-        safeWriteStdin(proc.stdin, pin + '\n', true);
-      }
+      stderr += chunk.toString('utf8');
     });
 
-    // Write parameters to stdin (async EPIPE errors are absorbed by attachStreamErrorGuards)
-    if (!safeWriteStdin(proc.stdin, inputLines.join('\n') + '\n', !pin)) {
+    // Write either the PIN (when parameters were supplied via -i) or the
+    // assertion parameters (when no PIN is needed) to stdin.
+    const stdinPayload = pin ? `${pin}\n` : `${inputLines.join('\n')}\n`;
+    if (!safeWriteStdin(proc.stdin, stdinPayload, true)) {
       if (!settled) {
         settled = true;
         clearTimeout(timer);
         if (signal) signal.removeEventListener('abort', onAbort);
         killProcessGroup();
-        reject(new Error('NotAllowedError: Failed to write assertion parameters to fido2-assert'));
+        cleanupTempDir();
+        reject(new Error(pin
+          ? 'NotAllowedError: Failed to write PIN to fido2-assert'
+          : 'NotAllowedError: Failed to write assertion parameters to fido2-assert'));
       }
       return;
-    }
-
-    if (pin) {
-      pinWritten = true;
-      safeWriteStdin(proc.stdin, pin + '\n', true);
     }
 
     proc.on('error', err => {
@@ -461,6 +485,7 @@ export function executeAssertion({
       settled = true;
       clearTimeout(timer);
       if (signal) signal.removeEventListener('abort', onAbort);
+      cleanupTempDir();
       reject(new Error(`NotAllowedError: ${err.message}`));
     });
 
@@ -469,6 +494,7 @@ export function executeAssertion({
       settled = true;
       clearTimeout(timer);
       if (signal) signal.removeEventListener('abort', onAbort);
+      cleanupTempDir();
 
       if (code === 0) {
         resolve(stdout);
@@ -479,7 +505,7 @@ export function executeAssertion({
           if (fidoCode) err.fidoCode = fidoCode;
           return err;
         };
-        if (stderrSanitized.includes('FIDO_ERR_PIN_INVALID') || stderrSanitized.includes('bad PIN')) {
+        if (stderrSanitized.includes('FIDO_ERR_PIN_INVALID') || stderrSanitized.includes('bad PIN') || stderrSanitized.includes('invalid PIN length')) {
           reject(makeFidoError('NotAllowedError: Invalid PIN for security key', 'FIDO_ERR_PIN_INVALID'));
         } else if (stderrSanitized.includes('FIDO_ERR_PIN_BLOCKED')) {
           reject(makeFidoError('NotAllowedError: Security key PIN is blocked due to too many failed attempts', 'FIDO_ERR_PIN_BLOCKED'));

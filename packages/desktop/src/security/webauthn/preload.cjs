@@ -58,6 +58,9 @@ const injectScript = `
     if (options.mediation === 'conditional') {
       return originalGet(options);
     }
+    if (options.signal && options.signal.aborted) {
+      throw new DOMException('The operation was aborted.', 'AbortError');
+    }
     if (!(await window.__workbenchWebAuthn.isAvailable()).available) {
       return originalGet(options);
     }
@@ -119,7 +122,7 @@ const injectScript = `
             authenticatorData: data.authenticatorData,
             clientDataJSON: data.clientDataJSON,
             signature: data.signature,
-            userHandle: data.userHandle || null,
+            ...(data.userHandle ? { userHandle: data.userHandle } : {}),
           },
         }),
         enumerable: true,
