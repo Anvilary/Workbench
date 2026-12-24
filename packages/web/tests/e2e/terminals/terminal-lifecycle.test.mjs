@@ -17,7 +17,9 @@ import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Terminal } from '@xterm/xterm';
 import { WorkspaceView } from './src/features/workspaces/WorkspaceView.tsx';
+import { readTerminalRestore } from './src/features/terminals/terminal-warm-set.ts';
 
+window.restorePoint = readTerminalRestore;
 const opened = [];
 const origOpen = Terminal.prototype.open;
 Terminal.prototype.open = function (element) {
@@ -287,6 +289,7 @@ test('live terminals keep scrollback, selection and the PTY attachment across sw
   await page.waitForFunction(() => window.disposed === 1);
   const afterClose = await snapshot();
   assert.deepEqual(afterClose.detaches, ['term-a']);
+  assert.equal(await page.evaluate(() => window.restorePoint('term-a')), undefined, 'closed tab releases its restore point');
   assert.equal((await read(tabB)).connected, true);
   assert.equal((await read(tabB)).n, 1);
 
@@ -294,5 +297,6 @@ test('live terminals keep scrollback, selection and the PTY attachment across sw
   await page.waitForFunction(() => window.disposed === 3 && document.getElementById('workspace-gone'));
   const gone = await snapshot();
   assert.deepEqual(gone.detaches.sort(), ['term-a', 'term-b', 'term-c']);
+  assert.ok(await page.evaluate(() => window.restorePoint('term-b')), 'workspace unmount preserves open tabs');
   assert.deepEqual(errors, []);
 });

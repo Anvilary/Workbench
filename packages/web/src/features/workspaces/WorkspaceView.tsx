@@ -26,6 +26,7 @@ import { allWorkspaceTabs, detachedActiveSessions, selectedWorkspaceTab, type Wo
 import { nativeLayoutCoordinator } from '../browser/native-layout-coordinator.js';
 import { PaneMovement } from '../panes/PaneMovement.js';
 import { PersistentSessionPanes } from '../panes/PersistentSessionPanes.js';
+import { forgetTerminal } from '../terminals/terminal-warm-set.js';
 import { SplitPaneTree } from '../panes/SplitPaneTree.js';
 import { usePaneInspection } from '../panes/usePaneInspection.js';
 import type { useWorkbenchStore } from './useWorkbenchStore.js';
@@ -108,6 +109,7 @@ export const WorkspaceView = memo(function WorkspaceView({
   const [createdTabs, setCreatedTabs] = useState<WorkspaceTab[]>([]);
   const [closingTabIds, setClosingTabIds] = useState<ReadonlySet<string>>(() => new Set());
   const closingInFlight = useRef<Set<string>>(new Set());
+  const openTerminals = useRef(new Set<string>());
   const serverTabs = allWorkspaceTabs(sessions, webTabs, workspace.id, editorTabs);
   const openServerTabs = serverTabs.filter((tab) => !closingTabIds.has(tab.id));
   const tabs = [
@@ -115,6 +117,18 @@ export const WorkspaceView = memo(function WorkspaceView({
     ...createdTabs.filter((tab) => !closingTabIds.has(tab.id) && !serverTabs.some((current) => current.id === tab.id)),
   ];
   useEffect(() => {
+    // TerminalView saves its viewport during passive cleanup, after the holder
+    // is removed. Wait for that cleanup and server confirmation of the close
+    // so a rollback or workspace unmount can still restore the viewport.
+    const nextTerminals = new Set<string>();
+    for (const tab of serverTabs) {
+      if (tab.kind === 'native' && tab.session.terminalId) nextTerminals.add(tab.session.terminalId);
+    }
+    for (const id of openTerminals.current) {
+      if (!nextTerminals.has(id)) forgetTerminal(id);
+    }
+    openTerminals.current = nextTerminals;
+
     setCreatedTabs((current) => {
       if (current.length === 0) return current;
       const next = current.filter((tab) => !serverTabs.some((row) => row.id === tab.id));
