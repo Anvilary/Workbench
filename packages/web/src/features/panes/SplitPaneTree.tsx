@@ -332,6 +332,7 @@ function PaneLeaf(props: Props & {
       <PaneHeader
         paneId={node.id}
         paneTabs={paneTabs}
+        activeWorkspace={props.activeWorkspace}
         selectedTabId={node.selectedTabId}
         tabs={tabs}
         profiles={profiles}

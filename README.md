@@ -69,6 +69,7 @@ Watch the complete **Project Organization -> Persistent Terminal -> Coding Agent
 
 ### Project, Workspace, and Pane Organization
 - **Hierarchical Sidebar & Archive Recovery**: Organize multiple projects with isolated directories or Git worktrees, drag to reorder projects and workspaces, archive completed work, and restore archived projects and workspaces from the Archive recovery dialog.
+- **Find an open tab** with **Pane actions** → **Find tab in pane** or press `/` when a tab has focus. Search by name, website host or file path. Use the arrow keys and Enter to switch, or Escape to cancel.
 - **Dynamic Split Layouts**: Split panes horizontally or vertically, drag split dividers smoothly, reorder tabs within panes, or drag tabs across panes.
 - **Canonical Anvilary Identity**: Unified canonical Anvilary Tools branding across the desktop window, application icons, favicons, and browser loading states.
 

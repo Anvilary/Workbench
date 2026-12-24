@@ -247,3 +247,36 @@ test('keyboard accessibility: focus and toggle expand button', async (t) => {
   assert.equal(await page.locator('.wb-split-pane').count(), 2);
   assert.equal(await expandBtn.getAttribute('aria-pressed'), 'false');
 });
+
+test('find an open tab by name or site without changing selection on cancel', async (t) => {
+  const page = await setup(t, 'mode=mixed&shape=three');
+  const menu = page.getByRole('button', { name: 'Pane actions', exact: true }).first();
+  await menu.click();
+  await page.getByRole('menuitem', { name: 'Single pane' }).click();
+  await page.waitForFunction(() => window.fixture.state.layout.tree.tabIds?.length === 3);
+  const original = (await layout(page)).tree;
+  await menu.click();
+  await page.getByRole('menuitem', { name: 'Find tab in pane' }).click();
+  const search = page.getByRole('combobox', { name: 'Find tab in pane' });
+  await search.waitFor();
+  assert.ok(await search.evaluate(input => input === document.activeElement));
+  await search.fill('no-such-tab');
+  await search.press('Enter');
+  await page.getByText('No matching tabs').waitFor();
+  await search.press('Escape');
+  await search.waitFor({ state: 'hidden' });
+  assert.ok(await menu.evaluate(button => button === document.activeElement));
+  assert.deepEqual((await layout(page)).tree, original);
+
+  await page.getByRole('tab', { selected: true }).press('/');
+  await search.fill('TERMINAL');
+  assert.equal(await page.getByRole('option').count(), 2);
+  await search.press('ArrowDown');
+  await search.press('Enter');
+  await page.getByRole('tab', { selected: true, name: /Terminal 3/ }).waitFor();
+  await page.getByRole('tab', { selected: true }).press('/');
+  await search.fill('.com');
+  await page.getByRole('option', { name: /ChatGPT 2/ }).click();
+  await page.getByRole('tab', { selected: true, name: /ChatGPT 2/ }).waitFor();
+  assert.deepEqual((await layout(page)).tree.tabIds, original.tabIds);
+});

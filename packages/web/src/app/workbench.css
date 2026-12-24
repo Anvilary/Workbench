@@ -5550,3 +5550,27 @@ body.agency-sidebar-dragging * {
   flex-wrap: wrap;
 }
 
+
+.wb-tab-finder {
+  max-height: calc(100dvh - 40px);
+  overflow: auto;
+}
+.wb-tab-finder [role="listbox"] {
+  max-height: min(45dvh, 360px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.wb-tab-finder [role="option"] {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px;
+  border-radius: var(--radius-sm, 6px);
+  font-size: 13px;
+  cursor: pointer;
+}
+.wb-tab-finder [role="option"]:hover,
+.wb-tab-finder [aria-selected="true"] { background: var(--agency-hover); }
+.wb-tab-finder [aria-selected="true"] { outline: 1px solid var(--ember); outline-offset: -1px; }
+.wb-tab-finder small { margin-left: auto; max-width: 45%; color: var(--ink-2); }
+.wb-tab-finder [role="status"] { color: var(--ink-2); font-size: 13px; }

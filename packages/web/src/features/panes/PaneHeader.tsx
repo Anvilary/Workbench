@@ -4,6 +4,7 @@ import { t } from '../../i18n/index.js';
 import { getActionShortcutLabel, useResolvedShortcuts } from '../settings/shortcut-registry.js';
 import type { WorkspaceTab } from '../workspaces/workspace-model.js';
 import { PaneMenu } from './PaneMenu.js';
+import { PaneTabFinder } from './PaneTabFinder.js';
 import { PaneGrip } from './PaneMovement.js';
 import { tabShift } from './tab-geometry.mjs';
 import { TabNameInput } from './TabNameInput.js';
@@ -22,6 +23,7 @@ interface Props {
   profiles: readonly AgencyCliProfile[];
   workspaceId: WorkspaceId;
   isFocused: boolean;
+  activeWorkspace?: boolean;
   canSplit: boolean;
   canSplitRight?: boolean;
   canSplitDown?: boolean;
@@ -94,7 +96,7 @@ const TabButton = memo(function TabButton({
       tabIndex={selected ? 0 : -1}
       disabled={!online}
       title={`${label} · ${status}`}
-      aria-keyshortcuts="F2 Alt+ArrowLeft Alt+ArrowRight"
+      aria-keyshortcuts="F2 Alt+ArrowLeft Alt+ArrowRight /"
       onClick={() => onSelect(id)}
       onDoubleClick={(event) => onRename(id, event.currentTarget)}
       onKeyDown={(event) => {
@@ -121,6 +123,7 @@ export function PaneHeader({
   profiles,
   workspaceId,
   isFocused,
+  activeWorkspace = true,
   canSplit,
   canSplitRight,
   canSplitDown,
@@ -193,6 +196,11 @@ export function PaneHeader({
   const [closedMenuOpen, setClosedMenuOpen] = useState(false);
   const [contextMenuTab, setContextMenuTab] = useState<WorkspaceTab | null>(null);
   const [paneActionsOpen, setPaneActionsOpen] = useState(false);
+  const [finderOpen, setFinderOpen] = useState(false);
+  const finderTrigger = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!activeWorkspace || !online) setFinderOpen(false);
+  }, [activeWorkspace, online]);
   const [renameWidth, setRenameWidth] = useState<number | null>(null);
   const addButton = useRef<HTMLButtonElement>(null);
   const closedButton = useRef<HTMLButtonElement>(null);
@@ -273,6 +281,13 @@ export function PaneHeader({
   }, [selectedTabId, dragPreview]);
 
   async function handleKeyDown(event: React.KeyboardEvent) {
+    if (event.key === '/' && !event.altKey && !event.ctrlKey && !event.metaKey &&
+        event.target instanceof HTMLButtonElement && event.target.role === 'tab') {
+      event.preventDefault();
+      finderTrigger.current = event.target;
+      setFinderOpen(true);
+      return;
+    }
     if (!paneTabs.length || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
     const focusedId = (event.target as Element).closest('[data-tab-id]')?.getAttribute('data-tab-id');
@@ -762,6 +777,22 @@ export function PaneHeader({
             <path d="M2.75 4.5h10.5M2.75 8h10.5M2.75 11.5h10.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
           </svg>
         </button>
+        {finderOpen && online && activeWorkspace && (
+          <PaneTabFinder
+            tabs={paneTabs}
+            nameOf={tab => getWorkspaceTabDisplayName(tab, profiles)}
+            selectedId={selectedTabId}
+            onClose={() => {
+              setFinderOpen(false);
+              finderTrigger.current?.focus();
+            }}
+            onSelect={id => {
+              setFinderOpen(false);
+              document.getElementById('tab-' + id)?.focus({ preventScroll: true });
+              onSelectTab(id);
+            }}
+          />
+        )}
         {paneActionsOpen && (
           <PaneMenu
             anchor={paneActionBtn}
@@ -795,6 +826,19 @@ export function PaneHeader({
             >
               <span className="agency-dropdown-label">{t('agency.splits.splitHorizontally')}</span>
               {splitHHint && <span className="wb-menu-shortcut" aria-hidden="true">{splitHHint}</span>}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="agency-dropdown-item"
+              disabled={!online || !paneTabs.length}
+              onClick={() => {
+                setPaneActionsOpen(false);
+                finderTrigger.current = paneActionBtn.current;
+                setFinderOpen(true);
+              }}
+            >
+              <span className="agency-dropdown-label">{t('agency.tabs.find')}</span>
             </button>
             {showSinglePane && onSinglePane && (
               <button
