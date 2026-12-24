@@ -309,3 +309,125 @@ test('non-destructive close detaches UI tab while keeping PTY running and allows
   assert.equal(h.getStopCount(), 1, 'explicit terminate must stop the detached running PTY');
   assert.equal(h.terminals.get(s1.terminalId!)?.alive, false, 'terminal must be stopped after terminate');
 });
+
+function gate() {
+  let release!: () => void;
+  const ready = new Promise<void>(resolve => { release = resolve; });
+  return { ready, release };
+}
+
+function shellActions(h: Awaited<ReturnType<typeof createTestHarness>>) {
+  const workspaceId = h.workspace.id;
+  const create = () => h.coordinator.createNative({
+    type: 'agency.session.create', requestId: randomUUID(), workspaceId,
+    kind: 'terminal', cols: 80, rows: 24, launchId: randomUUID(),
+  });
+  const terminate = (session: Awaited<ReturnType<typeof create>>) => h.coordinator.nativeAction({
+    type: 'agency.tab.action', requestId: randomUUID(), workspaceId, action: 'terminate',
+    tabId: session.tab!.id, expectedSessionId: session.id,
+  });
+  return { create, terminate };
+}
+
+for (const target of ['launching shell', 'sibling'] as const) {
+  test('shell race: terminate ' + target + ' while create is awaiting the PTY', async t => {
+    const h = await createTestHarness(t);
+    const { create, terminate } = shellActions(h);
+    const existing = await create();
+    const entered = gate();
+    const resume = gate();
+    const open = h.registry.open;
+    h.registry.open = async () => {
+      entered.release();
+      await resume.ready;
+      return open();
+    };
+    const creating = create();
+    await entered.ready;
+    const starting = h.native.list(h.workspace.id).find(row => row.lifecycle === 'starting')!;
+    const victim = target === 'sibling' ? existing : starting;
+    const closing = terminate(victim);
+    const duplicate = terminate(victim);
+    resume.release();
+    const [created] = await Promise.all([creating, closing, duplicate]);
+    assert.equal(created.id, starting.id);
+    assert.equal(h.getStopCount(), 1);
+    assert.ok(h.native.get(victim.id)?.tab?.closedAt);
+    const survivor = target === 'sibling' ? created : existing;
+    assert.deepEqual(h.coordinator.listOpenTabIds(h.workspace.id), [survivor.tab!.id]);
+    assert.equal(h.native.get(survivor.id)?.tab?.selected, true);
+    assert.deepEqual([...h.terminals.values()].filter(row => row.alive).map(row => row.terminalId), [survivor.terminalId]);
+  });
+}
+
+test('shell race: two independent stops, natural exit and new launches retain distinct owners', { timeout: 15000 }, async t => {
+  const h = await createTestHarness(t);
+  const { create, terminate } = shellActions(h);
+  const sessions = [await create(), await create()];
+  const started = [gate(), gate()];
+  for (const [index, session] of sessions.entries()) {
+    h.closeCallbacks.set(session.terminalId!, started[index]!.release);
+  }
+  const closing = sessions.map(terminate);
+  await Promise.all(started.map(stop => stop.ready));
+  const survivor = await create();
+  for (const index of [1, 0]) {
+    const session = sessions[index]!;
+    const row = h.terminals.get(session.terminalId!)!;
+    Object.assign(row, { alive: false, state: 'exited', exitCode: 17 });
+    h.registry.emit('exit', row.terminalId, 17, null);
+    await closing[index];
+    assert.equal(h.native.get(session.id)?.exitCode, 17);
+    if (index === 1) assert.equal(h.native.get(sessions[0]!.id)?.lifecycle, 'stopping');
+  }
+  assert.equal(h.getStopCount(), 2);
+  assert.deepEqual(h.coordinator.listOpenTabIds(h.workspace.id), [survivor.tab!.id]);
+  assert.equal(h.native.liveTerminal(survivor.id), survivor.terminalId);
+});
+
+test('shell race: rapid alternating creation and termination leaves one live owner', async t => {
+  const h = await createTestHarness(t);
+  const { create, terminate } = shellActions(h);
+  const sessions = [await create()];
+  for (let i = 0; i < 20; i++) {
+    const previous = sessions[i]!;
+    const [next] = await Promise.all([create(), terminate(previous)]);
+    assert.ok(h.native.get(previous.id)?.tab?.closedAt);
+    sessions.push(next);
+  }
+  for (const ids of [sessions.map(s => s.id), sessions.map(s => s.tab!.id), sessions.map(s => s.terminalId)]) {
+    assert.equal(new Set(ids).size, sessions.length);
+  }
+  assert.equal(h.getStopCount(), 20);
+  assert.equal([...h.terminals.values()].filter(row => row.alive).length, 1);
+  assert.deepEqual(h.coordinator.listOpenTabIds(h.workspace.id), [sessions[20]!.tab!.id]);
+});
+
+test('shell race: failed termination during spawn keeps both the new shell and the retry target', async t => {
+  const h = await createTestHarness(t);
+  const { create, terminate } = shellActions(h);
+  const first = await create();
+  const stopping = gate();
+  const failStop = gate();
+  Object.assign(h.registry, {
+    async terminate() {
+      stopping.release();
+      await failStop.ready;
+      return 'unconfirmed';
+    },
+  });
+  const rejected = assert.rejects(terminate(first), /termination could not be confirmed/);
+  await stopping.ready;
+  const open = h.registry.open;
+  h.registry.open = async () => {
+    failStop.release();
+    await rejected;
+    return open();
+  };
+  const created = await create();
+  assert.equal(h.native.get(first.id)?.lifecycle, 'stopping');
+  assert.equal(h.native.get(first.id)?.tab?.selected, false);
+  assert.equal(created.tab?.selected, true);
+  assert.deepEqual(new Set(h.coordinator.listOpenTabIds(h.workspace.id)), new Set([first.tab!.id, created.tab!.id]));
+  assert.equal(h.native.liveTerminal(created.id), created.terminalId);
+});

@@ -81,7 +81,9 @@ export class AgencyTabCoordinator {
   private openNative(workspaceId?: WorkspaceId, options?: { includeClosing?: boolean }): AgencyRuntimeSession[] {
     return this.native.list(workspaceId).filter(session => {
       if (!session.tab?.current || session.tab.closedAt) return false;
-      if (!options?.includeClosing && this.isClosing(session.tab.id)) return false;
+      // A queued close deduplicates requests but cannot change the membership
+      // of an earlier mutation. Match the runtime's orderTabs boundary.
+      if (!options?.includeClosing && this.native.isClosing(session.tab.id)) return false;
       return true;
     });
   }
@@ -383,18 +385,22 @@ export class AgencyTabCoordinator {
   async createNative(message: Extract<AgencyClientMessage, { type: 'agency.session.create' }>) {
     return this.mutations.runExclusive(message.workspaceId, async () => {
       try {
-        const before = [
-          ...this.openNative(message.workspaceId).map(session => ({ id: session.tab!.id, order: session.tab!.order })),
-          ...this.browser.listTabs(message.workspaceId).map(tab => ({ id: tab.id, order: tab.order })),
-          ...(this.editor ? this.editor.listTabs(message.workspaceId).map(tab => ({ id: tab.id, order: tab.order })) : []),
-        ].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+        const existing = new Set(this.openNative(message.workspaceId).map(row => row.tab!.id));
         const session = await this.native.create(message);
         if (session.tab?.selected) {
           await this.browser.clearWorkspaceSelection(message.workspaceId);
           await this.editor?.clearWorkspaceSelection(message.workspaceId);
         }
-        if (session.tab && !before.some(tab => tab.id === session.tab!.id)) {
-          await this.order(message.workspaceId, [...before.map(tab => tab.id), session.tab.id]);
+        if (session.tab && !existing.has(session.tab.id)) {
+          // A failed termination can make a retryable tab visible again during
+          // spawn. Re-read the current order before appending the new tab.
+          const createdId = session.tab.id;
+          const siblings = [
+            ...this.openNative(message.workspaceId).map(session => ({ id: session.tab!.id, order: session.tab!.order })),
+            ...this.browser.listTabs(message.workspaceId).map(tab => ({ id: tab.id, order: tab.order })),
+            ...(this.editor ? this.editor.listTabs(message.workspaceId).map(tab => ({ id: tab.id, order: tab.order })) : []),
+          ].filter(tab => tab.id !== createdId).sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+          await this.order(message.workspaceId, [...siblings.map(tab => tab.id), createdId]);
         }
         if (session.tab) await this.placeCreatedTab(message.workspaceId, message.targetPaneId, session.tab.id);
         return this.native.get(session.id) ?? session;
@@ -477,7 +483,7 @@ export class AgencyTabCoordinator {
 
       const terminatePromise = (async () => {
         try {
-          await this.mutations.runExclusive(message.workspaceId, async () => {
+          const { completion } = await this.mutations.runExclusive(message.workspaceId, async () => {
             const source = this.native.list(message.workspaceId).find(s => s.tab?.id === message.tabId && s.tab.current);
             if (!source) {
               if (this.native.list(message.workspaceId).some(s => s.id === targetSessionId)) {
@@ -491,11 +497,15 @@ export class AgencyTabCoordinator {
             if (!source.tab?.closedAt && source.tab?.selected) {
               await this.selectFallback(message.workspaceId, message.tabId);
             }
+            // Register the exact session as closing before releasing the lock.
+            // Only the registration is serialized, never the PTY exit wait.
+            return {
+              completion: this.native.tabAction(message.workspaceId, message.tabId, 'terminate', undefined, {
+                expectedSessionId: targetSessionId,
+              }),
+            };
           });
-
-          await this.native.tabAction(message.workspaceId, message.tabId, 'terminate', undefined, {
-            expectedSessionId: targetSessionId,
-          });
+          await completion;
 
           await this.mutations.runExclusive(message.workspaceId, async () => {
             try {
