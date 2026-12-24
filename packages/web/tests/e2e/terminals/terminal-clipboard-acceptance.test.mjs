@@ -355,7 +355,10 @@ test('terminal selection and clipboard acceptance: real drags, retained copy, li
   await page.keyboard.press('Escape');
   await menu.waitFor({ state: 'hidden' });
   await page.keyboard.press('Control+Shift+f');
-  await page.locator('.wb-terminal-search-input').waitFor();
+  const search = page.locator('.wb-terminal-search-input');
+  await search.waitFor();
+  await search.fill('definitely absent from this terminal');
+  await page.getByText('No matches', { exact: true }).waitFor({ timeout: 3000 });
   // Bounded responses near the native character limit. Keep the fixture's
   // clipboard payload in the browser so measuring doesn't serialize it to Node.
   await page.keyboard.press('Escape');

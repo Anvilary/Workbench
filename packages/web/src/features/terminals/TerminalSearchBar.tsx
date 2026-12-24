@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { Terminal } from '@xterm/xterm';
 import type { SearchAddon } from '@xterm/addon-search';
 import { t } from '../../i18n/index.js';
@@ -61,50 +61,45 @@ export function TerminalSearchBar({
     };
   }, [searchAddon]);
 
-  // Initial search if query provided
+  // Without highlighting decorations, xterm can return a result without emitting counts.
+  const showMatch = useCallback((found: boolean) => {
+    if (!found) {
+      setResultInfo({ index: -1, count: 0 });
+      return;
+    }
+    setResultInfo(previous => previous?.count === 0 ? null : previous);
+    if (terminal) centerCurrentMatch(terminal);
+  }, [terminal]);
+
   useEffect(() => {
     if (searchAddon && initialQuery) {
-      const found = searchAddon.findNext(initialQuery, { incremental: false });
-      if (found && terminal) {
-        centerCurrentMatch(terminal);
-      }
+      showMatch(searchAddon.findNext(initialQuery, { incremental: false }));
     }
-  }, [searchAddon, initialQuery, terminal]);
+  }, [searchAddon, initialQuery, showMatch]);
 
   const findNext = () => {
     clearPendingSearch();
-    if (!query || !searchAddon) return;
-    const found = searchAddon.findNext(query, { incremental: false });
-    if (found && terminal) {
-      centerCurrentMatch(terminal);
-    }
+    if (query && searchAddon) showMatch(searchAddon.findNext(query, { incremental: false }));
   };
 
   const findPrevious = () => {
     clearPendingSearch();
-    if (!query || !searchAddon) return;
-    const found = searchAddon.findPrevious(query, { incremental: false });
-    if (found && terminal) {
-      centerCurrentMatch(terminal);
-    }
+    if (query && searchAddon) showMatch(searchAddon.findPrevious(query, { incremental: false }));
   };
 
   const handleQueryChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const newQuery = e.target.value;
     setQuery(newQuery);
+    setResultInfo(null);
     clearPendingSearch();
     if (!searchAddon) return;
     if (!newQuery) {
       searchAddon.clearDecorations?.();
-      setResultInfo(null);
       return;
     }
     searchTimerRef.current = window.setTimeout(() => {
       searchTimerRef.current = null;
-      const found = searchAddon.findNext(newQuery, { incremental: true });
-      if (found && terminal) {
-        centerCurrentMatch(terminal);
-      }
+      showMatch(searchAddon.findNext(newQuery, { incremental: true }));
     }, 120);
   };
 
@@ -114,13 +109,7 @@ export function TerminalSearchBar({
       if (e.shiftKey) {
         findPrevious();
       } else {
-        if (searchTimerRef.current !== null && query && searchAddon) {
-          clearPendingSearch();
-          const found = searchAddon.findNext(query, { incremental: false });
-          if (found && terminal) {
-            centerCurrentMatch(terminal);
-          }
-        }
+        if (searchTimerRef.current !== null) findNext();
         // Accept match, close search bar, keep scroll position, return focus to terminal
         onClose();
         terminal?.focus();
@@ -160,7 +149,7 @@ export function TerminalSearchBar({
         aria-label={t('agency.terminal.searchPlaceholder')}
       />
       {query && resultInfo !== null && (
-        <span className="wb-terminal-search-counter">
+        <span role="status" className="wb-terminal-search-counter">
           {resultInfo.count > 0 ? `${resultInfo.index + 1}/${resultInfo.count}` : t('agency.terminal.noMatches')}
         </span>
       )}
