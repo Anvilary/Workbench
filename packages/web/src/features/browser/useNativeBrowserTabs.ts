@@ -29,8 +29,7 @@ export function useNativeBrowserTabs(
   const pendingCheckpoints = useRef<Map<string, { url: string; provider: string; seq: number; acknowledged?: boolean }>>(new Map());
   const checkpointInFlight = useRef<Map<string, number>>(new Map());
   const mounted = useRef(true);
-  const confirmedRetainedKey = useRef<string | null>(null);
-  const inFlightRetainKey = useRef<string | null>(null);
+  const lastRetain = useRef<{ key: string } | null>(null);
   const seqCounter = useRef(0);
   const retryTimeout = useRef<number | null>(null);
   const retryAttempts = useRef(0);
@@ -108,8 +107,7 @@ export function useNativeBrowserTabs(
     if (!bridge || !synchronized) {
       confirmedTabs.current.clear();
       inFlightUpdates.current.clear();
-      confirmedRetainedKey.current = null;
-      inFlightRetainKey.current = null;
+      lastRetain.current = null;
       retryAttempts.current = 0;
       if (retryTimeout.current !== null) {
         window.clearTimeout(retryTimeout.current);
@@ -159,25 +157,20 @@ export function useNativeBrowserTabs(
       const ws = workspaces.find((w) => w.id === tab.workspaceId);
       const proj = projects.find((p) => p.id === ws?.projectId);
       const profileId = resolveEffectiveBrowserProfileId(ws, proj, browserProfiles);
-      const confirmed = confirmedTabs.current.get(tab.id);
-      const inFlight = inFlightUpdates.current.get(tab.id);
-
-      // If already confirmed for this exact URL, provider & profileId, skip IPC
-      if (confirmed && confirmed.url === desiredUrl && confirmed.provider === provider && confirmed.profileId === profileId) {
-        continue;
-      }
-      // If an in-flight request is already targeting this exact URL, provider & profileId, await it
-      if (inFlight && inFlight.url === desiredUrl && inFlight.provider === provider && inFlight.profileId === profileId) {
+      // A pending change supersedes the confirmation, even when undoing back to the old URL.
+      const latest = inFlightUpdates.current.get(tab.id) ?? confirmedTabs.current.get(tab.id);
+      if (latest && latest.url === desiredUrl && latest.provider === provider && latest.profileId === profileId) {
         continue;
       }
 
+      confirmedTabs.current.delete(tab.id);
       const seq = ++seqCounter.current;
       inFlightUpdates.current.set(tab.id, { seq, url: desiredUrl, provider, profileId });
 
       void bridge.command({ type: 'update', id: tab.id, url: desiredUrl, provider, profileId })
         .then(() => {
-          retryAttempts.current = 0;
           if (inFlightUpdates.current.get(tab.id)?.seq === seq) {
+            retryAttempts.current = 0;
             inFlightUpdates.current.delete(tab.id);
             confirmedTabs.current.set(tab.id, { url: desiredUrl, provider, profileId });
           }
@@ -205,19 +198,17 @@ export function useNativeBrowserTabs(
 
     // Retain management: dispatch retain only when active set changes
     const retainedKey = Array.from(openIds).sort().join(',');
-    if (retainedKey !== confirmedRetainedKey.current && inFlightRetainKey.current !== retainedKey) {
-      inFlightRetainKey.current = retainedKey;
+    if (lastRetain.current?.key !== retainedKey) {
+      // Compare by identity so an older A in A -> B -> A cannot invalidate the latest request.
+      const retain = { key: retainedKey };
+      lastRetain.current = retain;
       void bridge.command({ type: 'retain', ids: [...openIds] })
         .then(() => {
-          retryAttempts.current = 0;
-          if (inFlightRetainKey.current === retainedKey) {
-            confirmedRetainedKey.current = retainedKey;
-            inFlightRetainKey.current = null;
-          }
+          if (lastRetain.current === retain) retryAttempts.current = 0;
         })
         .catch(() => {
-          if (inFlightRetainKey.current === retainedKey) {
-            inFlightRetainKey.current = null;
+          if (lastRetain.current === retain) {
+            lastRetain.current = null;
             scheduleRetry();
           }
         });

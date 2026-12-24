@@ -24,6 +24,7 @@ window.workbench = {
       return Promise.reject(new Error('Simulated bridge error: ' + cmd.type));
     }
     window.ipcCommands.push(JSON.parse(JSON.stringify(cmd)));
+    if (window.held) return new Promise(resolve => window.held.push(resolve));
     return Promise.resolve({ ok: true });
   },
   subscribe(cb) {
@@ -130,6 +131,31 @@ test('useNativeBrowserTabs eliminates redundant update and retain IPC', { timeou
   assert.equal(commands[1].provider, 'perplexity');
   assert.equal(commands[2].type, 'retain');
   assert.deepEqual(commands[2].ids.sort(), ['tab-1', 'tab-2']);
+
+  // Undo navigation and reopen a tab while both desktop acknowledgements are pending.
+  await page.evaluate(() => {
+    window.ipcCommands = [];
+    window.held = [];
+    window.setTabs([{ id: 'tab-1', workspaceId: 'ws-1', url: 'https://chatgpt.com/c/temporary', runtimeState: 'client-managed', closedAt: null }]);
+  });
+  await page.waitForFunction(() => window.held.length === 2);
+  await page.evaluate(() => {
+    window.setTabs([
+      { id: 'tab-1', workspaceId: 'ws-1', url: 'https://chatgpt.com/', runtimeState: 'client-managed', closedAt: null },
+      { id: 'tab-2', workspaceId: 'ws-1', url: 'https://www.perplexity.ai/', runtimeState: 'client-managed', closedAt: null },
+    ]);
+  });
+  await page.waitForFunction(() => window.ipcCommands.some(cmd => cmd.id === 'tab-2'));
+  const undo = await page.evaluate(() => {
+    for (const resolve of window.held.reverse()) resolve({ ok: true });
+    window.held = null;
+    return window.ipcCommands.slice(2);
+  });
+  assert.deepEqual(undo.map(cmd => [cmd.type, cmd.url ?? cmd.ids]), [
+    ['update', 'https://chatgpt.com/'],
+    ['update', 'https://www.perplexity.ai/'],
+    ['retain', ['tab-1', 'tab-2']],
+  ]);
 
   // Step 2: Tab array reference changes due to title or metadata change (zero navigation changes)
   await page.evaluate(() => {
