@@ -963,7 +963,10 @@ export class AgencySessionRuntime extends EventEmitter {
 
   async orderTabs(workspaceId: WorkspaceId, tabIds: readonly string[], positions?: ReadonlyMap<string, number>): Promise<void> {
     await this.workspaces.withSessionReservation(workspaceId, async () => {
-      const current = this.list(workspaceId).filter(s => s.tab?.current && !s.tab.closedAt);
+      // The coordinator already excludes terminating tabs. Keep tracking their
+      // PTYs until exit, without requiring them in a new tab's display order.
+      const current = this.list(workspaceId).filter(s => s.tab?.current && !s.tab.closedAt &&
+        this.closingTabs.get(s.tab.id)?.sessionId !== s.id);
       if (tabIds.length !== current.length || new Set(tabIds).size !== tabIds.length || current.some(s => !tabIds.includes(s.tab!.id))) throw new AgencyRuntimeError('invalid-request', 'Order must contain every open tab exactly once');
       for (const row of this.list(workspaceId)) if (row.tab && tabIds.includes(row.tab.id)) this.sessions.set(row.id, { ...row, tab: { ...row.tab, order: positions?.get(row.tab.id) ?? tabIds.indexOf(row.tab.id) } });
       await this.persist();

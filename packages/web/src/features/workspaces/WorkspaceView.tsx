@@ -211,6 +211,7 @@ export const WorkspaceView = memo(function WorkspaceView({
   const selecting = useRef(0);
   const flight = useRef(false);
   const mutationTail = useRef<Promise<void>>(Promise.resolve());
+  const shellStops = useRef(new Set<Promise<void>>());
   const activeMutations = useRef(0);
   const activeBusyMutations = useRef(0);
   const onlineRef = useRef(online);
@@ -218,7 +219,7 @@ export const WorkspaceView = memo(function WorkspaceView({
   const profilesRef = useRef(profiles);
   profilesRef.current = profiles;
   const enqueueMutation = useCallback(
-    <T,>(task: () => Promise<T>, options?: { showBusy?: boolean }): Promise<T> => {
+    <T,>(task: () => Promise<T>, options?: { showBusy?: boolean; shell?: 'create' | 'terminate' }): Promise<T> => {
       const showBusy = options?.showBusy ?? true;
       activeMutations.current += 1;
       if (showBusy) {
@@ -226,11 +227,14 @@ export const WorkspaceView = memo(function WorkspaceView({
         flight.current = true;
         setBusy(true);
       }
-      const run = mutationTail.current.then(
-        () => task(),
-        () => task(),
-      );
-      mutationTail.current = run.then(
+      // A fresh shell or a different shell's termination can proceed during
+      // the PTY exit grace period. Reopen and other queued mutations still
+      // wait for confirmation. Capture only stops submitted before this task.
+      const previous = options?.shell !== undefined || shellStops.current.size === 0
+        ? mutationTail.current
+        : Promise.all([mutationTail.current, ...shellStops.current]);
+      const run = previous.then(() => task());
+      const settled = run.then(
         () => undefined,
         () => undefined,
       ).finally(() => {
@@ -243,6 +247,12 @@ export const WorkspaceView = memo(function WorkspaceView({
           }
         }
       });
+      if (options?.shell === 'terminate') {
+        shellStops.current.add(settled);
+        void settled.then(() => shellStops.current.delete(settled));
+      } else {
+        mutationTail.current = settled;
+      }
       return run;
     },
     [],
@@ -689,7 +699,7 @@ export const WorkspaceView = memo(function WorkspaceView({
       } finally {
         creatingLaunch.current = null;
       }
-    });
+    }, { shell: kind === 'terminal' ? 'create' : undefined });
   }
 
   async function startAgain(session: AgencyRuntimeSession) {
@@ -801,7 +811,10 @@ export const WorkspaceView = memo(function WorkspaceView({
       } finally {
         closingInFlight.current.delete(tab.id);
       }
-    }, { showBusy: false });
+    }, {
+      showBusy: false,
+      shell: act === 'terminate' && tab.kind === 'native' && tab.session.kind === 'terminal' ? 'terminate' : undefined,
+    });
   }
 
   const close = (tab: WorkspaceTab) => removeTab(tab, 'close');

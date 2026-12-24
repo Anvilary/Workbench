@@ -73,6 +73,48 @@ async function fixture(
   return { root, workspaceStore, workspace, terminals, native, browser, messages, coordinator, layouts, registry };
 }
 
+test('opening a shell while another terminates orders only the remaining tabs', async t => {
+  const { coordinator, workspace, registry, terminals, native } = await fixture(t);
+  const create = (requestId: string) => coordinator.createNative({
+    type: 'agency.session.create', requestId, workspaceId: workspace.id,
+    kind: 'terminal', cols: 80, rows: 24, launchId: randomUUID(),
+  });
+  const first = await create('first');
+  const sibling = await create('sibling');
+  let markStopping!: () => void;
+  let confirmExit!: () => void;
+  const stopping = new Promise<void>(resolve => { markStopping = resolve; });
+  const exit = new Promise<void>(resolve => { confirmExit = resolve; });
+  Object.assign(registry, {
+    async terminate(id: string) {
+      assert.equal(id, first.terminalId);
+      markStopping();
+      await exit;
+      return 'exited';
+    },
+    close: (id: string) => terminals.delete(id),
+  });
+  const closing = coordinator.nativeAction({
+    type: 'agency.tab.action', requestId: 'stop', workspaceId: workspace.id,
+    action: 'terminate', tabId: first.tab!.id, expectedSessionId: first.id,
+  });
+  await stopping;
+  try {
+    const next = await create('next');
+    assert.equal(native.get(first.id)?.lifecycle, 'stopping');
+    assert.equal(native.get(sibling.id)?.tab?.order, 0);
+    assert.equal(next.tab?.order, 1);
+    assert.equal(next.tab?.selected, true);
+    await assert.rejects(native.orderTabs(workspace.id, [next.tab!.id]), /every open tab/);
+  } finally {
+    confirmExit();
+    await closing;
+  }
+  assert.equal(native.get(first.id)?.lifecycle, 'exited');
+  assert.equal(native.get(sibling.id)?.lifecycle, 'running');
+  assert.equal(coordinator.listOpenTabIds(workspace.id).length, 2);
+});
+
 test('real domain coordinator serializes mixed selection and order without closing browser targets', async t => {
   const { workspaceStore, workspace, terminals, native, browser, messages, coordinator } = await fixture(t);
   const shell = await coordinator.createNative({ type: 'agency.session.create', requestId: 'shell', workspaceId: workspace.id,

@@ -59,6 +59,15 @@ function Harness() {
 
   const request = async (message) => {
     window.sent.push(message);
+    if (message.type === 'agency.tab.action' && message.action === 'terminate') {
+      await new Promise(resolve => { window.finishTermination = resolve; });
+      throw new Error('Shell B still running');
+    }
+    if (message.type === 'agency.session.create') {
+      const created = session('s-c', crypto.randomUUID(), 'Shell C', 'term-c', 'terminal', 2, true);
+      setSessions(prev => [...prev, created]);
+      return { type: 'agency.session.created', session: created };
+    }
     if (message.type === 'agency.tab.action' && message.action === 'close') {
       if (window.failClose) {
         throw new Error('Termination not confirmed; tab remains visible');
@@ -185,4 +194,19 @@ test('recoverable close lifecycle: immediate visual dismissal, background confir
   // Verify only 1 close action was sent (idempotent)
   const sentClose = await page.evaluate(() => window.sent.filter((m) => m.type === 'agency.tab.action' && m.action === 'close'));
   assert.equal(sentClose.length, 1);
+
+  // An unrelated shell must open even if the previous PTY is still stopping.
+  await page.getByRole('tab', { name: /Shell B/ }).click({ button: 'right' });
+  await page.locator('[data-terminate-tab="' + tabB + '"]').click();
+  await page.waitForFunction(() => !!window.finishTermination);
+  await page.keyboard.press('Control+t');
+  await page.getByRole('tab', { name: /Shell C/ }).waitFor({ timeout: 2000 });
+  await page.keyboard.press('Control+Shift+t');
+  assert.equal(await page.evaluate(() => window.sent.some(m => m.type === 'agency.tab.reopen')), false);
+  await page.evaluate(() => window.finishTermination());
+  await page.waitForFunction(() => window.sent.some(m => m.type === 'agency.tab.reopen'), null, { timeout: 2000 });
+  await page.getByRole('tab', { name: /Shell B/ }).waitFor({ timeout: 2000 });
+  assert.equal(await page.getByRole('tab', { name: /Shell [BC]/ }).count(), 2);
+  assert.equal(await page.evaluate(() => window.sent.filter(m => m.type === 'agency.session.create').length), 1);
+  assert.deepEqual(errors, []);
 });
