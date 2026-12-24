@@ -375,9 +375,10 @@ export function createBrowserViewController({
   }
 
   function retain(command) {
-    for (const id of [...views.keys()]) if (!command.ids.includes(id)) closeView(id);
-    for (const id of [...suspendedTabs.keys()]) if (!command.ids.includes(id)) closeView(id);
-    for (const id of [...profileIds.keys()]) if (!command.ids.includes(id)) profileIds.delete(id);
+    const retained = new Set(command.ids);
+    for (const id of [...views.keys()]) if (!retained.has(id)) closeView(id);
+    for (const id of [...suspendedTabs.keys()]) if (!retained.has(id)) closeView(id);
+    for (const id of [...profileIds.keys()]) if (!retained.has(id)) profileIds.delete(id);
   }
 
   /** The shell page reloaded or its renderer died: native views must not outlive it. */

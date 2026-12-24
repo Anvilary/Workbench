@@ -42,6 +42,26 @@ function type(contents, key = 'a') {
   contents.emit('before-input-event', { preventDefault: () => {} }, { type: 'keyDown', key });
 }
 
+test('retain prunes resident, suspended and unopened tabs without losing profile bindings', (t) => {
+  const { controller, restore } = setup({ maxResident: 1, tier: 'critical' });
+  t.after(restore);
+  const page = { url: GITHUB_URL, provider: 'github' };
+  controller.open({ ...page, id: 'first' });
+  controller.open({ ...page, id: 'second' });
+  for (const id of ['keep', 'discard']) controller.update({ ...page, id, profileId: 'work-1' });
+  assert.equal(controller.browserLifecycleTelemetry().suspendedViews, 1);
+
+  controller.retain({ ids: ['first', 'keep'] });
+  assert.equal(controller.browserLifecycleTelemetry().residentViews, 0);
+  assert.equal(controller.browserLifecycleTelemetry().suspendedViews, 1);
+  assert.throws(() => controller.update({ ...page, id: 'keep' }), /profileId is required/);
+  assert.doesNotThrow(() => controller.update({ ...page, id: 'discard' }));
+
+  controller.retain({ ids: [] });
+  assert.equal(controller.browserLifecycleTelemetry().suspendedViews, 0);
+  assert.doesNotThrow(() => controller.update({ ...page, id: 'keep' }));
+});
+
 test('typing marks a view interaction protected and records its protection age', () => {
   const { controller, createdViews, restore } = setup();
   try {
