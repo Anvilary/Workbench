@@ -146,7 +146,7 @@ window.ready = async () => {
           thumb:getComputedStyle(v,'::-webkit-scrollbar-thumb').backgroundColor } };
     }, i);
     const waitText = (i, marker) => until(async () => (await read(i)).text.includes(marker), marker);
-    const copyMenu = () => page.getByRole('menu', { name: 'Copy' });
+    const copyMenu = () => page.getByRole('menu', { name: 'Terminal' });
     async function osClipboard() {
       const native = await desktop.evaluate(({ clipboard }) => clipboard.readText());
       try {
@@ -263,7 +263,8 @@ window.ready = async () => {
       });
       const cells = await dragText(0, 'COPY_VISIBLE_MARKER');
       await page.mouse.click(cells.end + 180, cells.y, { button: 'right' });
-      assert.equal(await copyMenu().getByRole('menuitem').count(), 2);
+      assert.equal(await copyMenu().getByRole('menuitem').count(), 3);
+      assert.ok(await copyMenu().getByRole('menuitem', { name: 'Find in terminal' }).isEnabled());
       await page.screenshot({ path: path.join(evidence, 'clipboard-mouse-selection.png') });
       const startManual = performance.now();
       await copyMenu().getByRole('menuitem', { name: 'Copy', exact: true }).click();

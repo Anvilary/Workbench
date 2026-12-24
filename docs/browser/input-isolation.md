@@ -32,7 +32,7 @@ physical key / IME / paste
 - The Electron main process has no code that forwards typed characters. `desktopShortcut`
   (`packages/desktop/src/app/shell-shortcuts.mjs`) handles F11, Ctrl+Tab, Ctrl+PageUp/PageDown, and (when focused inside a native `WebContentsView`) `Ctrl+T`, `Ctrl+T+W`, `Ctrl+W`, and `Ctrl+Shift+T`, while `navigation-guard.mjs` handles `F5`, `Ctrl+R`, `Ctrl+F5`, and `Ctrl+Shift+R` directly on the owned browser view without reloading the Workbench shell. `webContents.focus()` is called on the native view only when the layout focus changes.
 - Senders of `type: 'input'` in the web client: xterm `onData` and the Shift+wheel paging handler in
-  `TerminalView.tsx` and the classic UI virtual keys in `ClassicApp.tsx`. The terminal context menu only copies.
+  `TerminalView.tsx` and the classic UI virtual keys in `ClassicApp.tsx`. The terminal context menu offers copy and local search. Neither action writes to the PTY.
 - `connection.send` does not queue `input` or `resize` while the socket is down, so stale keystrokes are
   never replayed after a reconnect. `terminal.attach` and `terminal.detach` are queued and the attach is
   re-sent by `onReopen`.

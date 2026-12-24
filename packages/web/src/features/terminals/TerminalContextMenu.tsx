@@ -10,13 +10,15 @@ interface Props {
   mouseReporting: boolean;
   onCopy: () => void;
   onCopyAll: () => void;
+  onFind: () => void;
   onClose: (restoreFocus: boolean) => void;
 }
 
-export function TerminalContextMenu({ x, y, hasSelection, mouseReporting, onCopy, onCopyAll, onClose }: Props): JSX.Element {
+export function TerminalContextMenu({ x, y, hasSelection, mouseReporting, onCopy, onCopyAll, onFind, onClose }: Props): JSX.Element {
   const menuRef = useRef<HTMLDivElement>(null);
   const resolvedShortcuts = useResolvedShortcuts();
   const copyLabel = getActionShortcutLabel('terminal.copy', resolvedShortcuts);
+  const findLabel = getActionShortcutLabel('terminal.find', resolvedShortcuts);
   const selectionHint = mouseReporting && !hasSelection ? t('agency.ui.selectWithShift') : undefined;
 
   useLayoutEffect(() => {
@@ -44,12 +46,17 @@ export function TerminalContextMenu({ x, y, hasSelection, mouseReporting, onCopy
       ref={menuRef}
       className="wb-context-menu wb-terminal-context-menu"
       role="menu"
-      aria-label={t('agency.ui.copy')}
+      aria-label={t('shortcuts.context.terminal')}
       aria-description={selectionHint}
       title={selectionHint}
       onClick={event => event.stopPropagation()}
       onKeyDown={event => {
         event.stopPropagation();
+        if (matchesResolvedShortcut('terminal.find', event, resolvedShortcuts)) {
+          event.preventDefault();
+          onFind();
+          return;
+        }
         if (matchesResolvedShortcut('terminal.copy', event, resolvedShortcuts)) {
           event.preventDefault();
           onCopy();
@@ -82,6 +89,9 @@ export function TerminalContextMenu({ x, y, hasSelection, mouseReporting, onCopy
         onClose(true);
       }}>
         {t('agency.ui.copyAll')}
+      </button>
+      <button type="button" role="menuitem" aria-keyshortcuts={findLabel || undefined} onClick={onFind}>
+        {t('shortcuts.action.terminal.find')} {findLabel && <kbd aria-hidden="true">{findLabel}</kbd>}
       </button>
     </div>,
     document.body,

@@ -193,7 +193,7 @@ test('terminal selection and clipboard acceptance: real drags, retained copy, li
 
 
   const screen = () => page.locator('.wb-session-pane:not([hidden]) .xterm-screen');
-  const menu = page.getByRole('menu', { name: 'Copy' });
+  const menu = page.getByRole('menu', { name: 'Terminal' });
   const copy = menu.getByRole('menuitem', { name: 'Copy', exact: true });
   const copyAll = menu.getByRole('menuitem', { name: 'Copy all' });
   const feedback = page.locator('.wb-session-pane:not([hidden]) .wb-pane-feedback');
@@ -223,10 +223,25 @@ test('terminal selection and clipboard acceptance: real drags, retained copy, li
 
   await write(0, 'Manual selection fixture\r\nSecond selected line\r\n');
   await openMenu();
-  assert.equal(await menu.getByRole('menuitem').count(), 2);
+  assert.equal(await menu.getByRole('menuitem').count(), 3);
   assert.equal(await copy.isDisabled(), true);
   await page.keyboard.press('Escape');
   await menu.waitFor({ state: 'hidden' });
+
+  const selected = await drag(0, 0, 0, 16);
+  const beforeFind = await clip();
+  await openMenu();
+  await menu.getByRole('menuitem', { name: 'Find in terminal' }).click();
+  const find = page.locator('.wb-terminal-search-input');
+  assert.equal(await find.inputValue(), selected);
+  await find.fill('missing text');
+  await page.getByText('No matches', { exact: true }).waitFor();
+  await find.fill('Second');
+  await page.waitForFunction(() => window.terminals[0].getSelection() === 'Second');
+  assert.equal(await page.locator('.wb-terminal-search-counter').count(), 0);
+  await find.press('Escape');
+  assert.equal(await clip(), beforeFind);
+  assert.equal(await page.evaluate(() => window.sent.some(m => m.type === 'input')), false);
 
   const first = await drag(0, 0, 0, 16);
   assert.equal(first, 'Manual selection');

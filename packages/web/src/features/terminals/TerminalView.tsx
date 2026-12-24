@@ -1094,6 +1094,10 @@ export function TerminalView({
     <div className={`terminal-surface${active ? '' : ' terminal-surface-hidden'}`}>
       {active && menu && (
         <TerminalContextMenu {...menu} onClose={closeMenu}
+          onFind={() => {
+            setSearch(clipboardRef.current?.searchQuery() ?? '');
+            closeMenu(false);
+          }}
           onCopy={() => clipboardRef.current?.copySelection()}
           onCopyAll={() => void clipboardRef.current?.copyAll()} />
       )}

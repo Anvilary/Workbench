@@ -1,6 +1,8 @@
 # Terminal selection and clipboard
 
-Right-click inside a terminal to open **Copy** and **Copy all**. **Copy** is enabled when xterm has a selection. Here is how the selection starts:
+Right-click inside a terminal for **Copy**, **Copy all** and **Find in terminal**. Find searches the live terminal buffer and starts with the selected text unless you used Select all. Use the up and down arrows to move between matches and Escape to return to the shell.
+
+**Copy** is enabled when xterm has a selection.
 
 - When mouse reporting is off, an ordinary drag selects text in xterm.
 - When mouse reporting is on, ordinary drags go to the application. Hold **Shift** on Linux or Windows while dragging to select text in xterm. With no selection, the copy menu tooltip and **Ctrl+Shift+C** feedback show the supported gesture.
