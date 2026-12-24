@@ -444,3 +444,68 @@ test('the default supervisor accepts exactly 100 live PTYs and reports its quota
     env.cleanup();
   }
 });
+
+test('backend quit during shell shutdown preserves the survivor and final output', {
+  skip: process.platform === 'win32' && 'ConPTY does not deliver POSIX SIGTERM',
+  timeout: 15000,
+}, async t => {
+  const env = createIsolatedEnv();
+  const supervisor = new PtySupervisor({ socketPath: env.socketPath, authPath: env.authPath });
+  const clients: PtyHostClient[] = [];
+  t.after(() => {
+    for (const client of clients) client.detach();
+    supervisor.close({ killAll: true });
+    env.cleanup();
+  });
+  await supervisor.listen();
+  const connect = async () => {
+    const client = await PtyHostClient.connectOrSpawn({
+      socketPath: env.socketPath, authPath: env.authPath, autoSpawn: false,
+    });
+    clients.push(client);
+    return client;
+  };
+  const first = await connect();
+  let output = '';
+  let liveOutput = '';
+  let ready!: () => void;
+  let stopping!: () => void;
+  const started = new Promise<void>(resolve => { ready = resolve; });
+  const signalled = new Promise<void>(resolve => { stopping = resolve; });
+  first.onData((id, chunk) => {
+    if (id === 'closing') output += chunk;
+    if (id === 'keep') liveOutput += chunk;
+    if (output.includes('READY') && liveOutput.includes('AGENT_READY')) ready();
+    if (output.includes('STOPPING')) stopping();
+  });
+  const shell = { cmd: process.execPath, cwd: env.tmpDir, cols: 80, rows: 24 };
+  const survivor = await first.spawn({ ...shell, id: 'keep', sessionId: 'live', args: [SYNTHETIC_AGENT_PATH] });
+  const closing = await first.spawn({
+    ...shell, id: 'closing', sessionId: 'requested-stop',
+    args: ['-e', `
+      process.on('SIGTERM', () => console.log('STOPPING'));
+      process.stdin.once('data', () => process.stdout.write('LAST_LINE\\n', () => process.exit(17)));
+      console.log('READY');
+    `],
+  });
+  await started;
+  await first.kill('closing', 'SIGTERM');
+  await signalled;
+  first.detach();
+
+  // A new backend connects during the grace period. Let the original child
+  // finish only after the new connection has an exit listener.
+  const second = await connect();
+  const exited = new Promise<void>(resolve => {
+    second.onExit(event => { if (event.id === 'closing') resolve(); });
+  });
+  second.write('closing', 'finish\n');
+  await exited;
+  const list = await second.list();
+  assert.deepEqual(list.sessions.map(s => s.pid), [survivor.pid]);
+  const final = list.tombstones.find(row => row.id === 'closing');
+  assert.equal(final?.pid, closing.pid);
+  assert.equal(final?.exitCode, 17);
+  assert.equal((await second.replay('closing')).data.match(/LAST_LINE/g)?.length, 1);
+  assert.ok((await second.replay('keep')).data.includes('AGENT_READY pid=' + survivor.pid));
+});
