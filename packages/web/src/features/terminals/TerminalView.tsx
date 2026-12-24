@@ -1066,15 +1066,17 @@ export function TerminalView({
       // Mismo motivo que `hasBox()`: activar una pestana cuya solapa no esta
       // delante no puede terminar en un resize contra una caja vacia.
       const container = containerRef.current;
-      if (restoringReplay.current || container === null || container.clientWidth === 0 || container.clientHeight === 0) {
+      if (container === null || container.clientWidth === 0 || container.clientHeight === 0) {
         return;
       }
+      // El replay aplaza el ajuste de tamano, pero no vuelve a pedir el foco.
+      if (autoFocus) terminal.focus();
+      if (restoringReplay.current) return;
       try {
         fit();
       } catch {
         return;
       }
-      if (autoFocus) terminal.focus();
       if (terminal.cols > 0 && terminal.rows > 0) {
         connection.send({
           type: 'resize',

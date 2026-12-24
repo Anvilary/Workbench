@@ -21,7 +21,17 @@ const TAB_B1 = '55555555-5555-4555-8555-555555555555';
 const fixture = `
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Terminal } from '@xterm/xterm';
 import { WorkspaceView } from './src/features/workspaces/WorkspaceView.tsx';
+
+// Hold the parser inside a replay until the test has activated the tab.
+const open = Terminal.prototype.open;
+Terminal.prototype.open = function (element) {
+  this.parser.registerOscHandler(9999, () => new Promise(resolve => {
+    window.finishReplay = () => resolve(true);
+  }));
+  return open.call(this, element);
+};
 
 window.sent = [];
 const now = new Date().toISOString();
@@ -229,6 +239,24 @@ test('composition and paste are delivered once to the focused terminal only', { 
   assert.ok(got.length >= 2 && got.every(([id]) => id === 'term-a1'), 'all input went to the focused terminal');
   assert.equal(got.map(([, data]) => data).join('').split('PASTE-ME').length - 1, 1, 'paste delivered exactly once');
   assert.equal(got.map(([, data]) => data).join('').split('héllo').length - 1, 1, 'composition text delivered exactly once');
+});
+
+test('switching to a terminal during replay keeps keyboard focus without resizing mid-replay', async (t) => {
+  const ctx = await setup(t);
+  if (!ctx) return;
+  const { page, inputs, clearSent } = ctx;
+  await clearSent();
+  await page.evaluate(() => window.emit({
+    type: 'terminal.replay', terminalId: 'term-a2', reset: false, data: '\x1b]9999;wait\x07', endOffset: 12,
+  }));
+  await page.waitForFunction(() => !!window.finishReplay);
+  await page.getByRole('tab', { name: /CLI A2/ }).click();
+  await page.waitForFunction(id => document.querySelector('#pane-' + id + ' .xterm-helper-textarea:focus'),
+    TAB_A2, { timeout: 2000 });
+  assert.equal(await page.evaluate(() => window.sent.some(m => m.type === 'resize' && m.terminalId === 'term-a2')), false);
+  await page.evaluate(() => window.finishReplay());
+  await page.keyboard.type('x');
+  assert.deepEqual(await inputs(), [['term-a2', 'x']]);
 });
 
 test('background output and protocol replies still work for inactive terminals but never look like typed input', { timeout: 90000 }, async (t) => {
