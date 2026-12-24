@@ -7,7 +7,7 @@
 An open-source product from [Anvilary Tools](https://anvilary.tools).
 
 [![CI](https://github.com/Anvilary/Workbench/actions/workflows/ci.yml/badge.svg)](https://github.com/Anvilary/Workbench/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v0.9.1-d97442.svg)](https://github.com/Anvilary/Workbench/releases)
+[![Release](https://img.shields.io/badge/release-v0.9.2-d97442.svg)](https://github.com/Anvilary/Workbench/releases)
 [![license: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
 [![Electron](https://img.shields.io/badge/electron-45.2.0-blue.svg)](https://www.electronjs.org/)
 [![React](https://img.shields.io/badge/react-18.3-61dafb.svg)](https://react.dev/)
@@ -106,7 +106,7 @@ Leave Workbench running on your host machine and reach it over a private SSH tun
 
 ## Installation and Launch
 
-### Option 1: Official Linux Desktop Release (`v0.9.1`, Ubuntu 24.04+ `x86_64`)
+### Option 1: Official Linux Desktop Release (`v0.9.2`, Ubuntu 24.04+ `x86_64`)
 
 Install Workbench cleanly in one command with no build toolchain required:
 
@@ -125,12 +125,12 @@ sh install.sh
 **Direct GitHub Release installer command (does not depend on `anvilary.tools`):**
 
 ```sh
-curl -fsSLO https://github.com/Anvilary/Workbench/releases/download/v0.9.1/install.sh
-sh install.sh --version v0.9.1
+curl -fsSLO https://github.com/Anvilary/Workbench/releases/download/v0.9.2/install.sh
+sh install.sh --version v0.9.2
 ```
 
 What the installer does:
-1. Verifies Linux `x86_64` (`Ubuntu`), downloads `SHA256SUMS.txt` and `anvilary-workbench-payload-0.9.1-linux-amd64.tar.gz`, and checks SHA-256 digests before extracting or modifying system state (note: `SHA256SUMS.txt` verifies integrity against the same release publisher; transport authenticity relies on HTTPS TLS).
+1. Verifies Linux `x86_64` (`Ubuntu`), downloads `SHA256SUMS.txt` and `anvilary-workbench-payload-0.9.2-linux-amd64.tar.gz`, and checks SHA-256 digests before extracting or modifying system state (note: `SHA256SUMS.txt` verifies integrity against the same release publisher; transport authenticity relies on HTTPS TLS).
 2. Installs the co-installable versioned Electron runtime package (`workbench-electron-45.2.0_amd64.deb`, with root-owned `chrome-sandbox` and AppArmor profile) via `sudo apt-get install` strictly if missing or unverified.
 3. Stages the self-contained user payload into `~/.local/share/workbench/releases/<id>`, configures `anvi-bench` (alias `workbench`) in `~/.local/bin`, renders `systemd --user` services (`workbench.service` and `workbench-ptyd.service`), installs the **Workbench** desktop entry, and verifies authenticated readiness. Existing source-installed instances transition safely while preserving `~/.config/workbench`, `~/.local/share/workbench-desktop`, browser profiles, and live `workbench-ptyd` terminals.
 

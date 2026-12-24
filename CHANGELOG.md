@@ -4,6 +4,21 @@ All notable changes to Anvilary Workbench (extending upstream Agent Workbench hi
 [semantic versioning](https://semver.org); while in `0.x`, a minor version may
 change behavior.
 
+## 0.9.2 - 2026-12-24
+
+### Fixed
+
+- New terminals can open while another shell finishes shutting down. Concurrent closes and launches preserve the order of the remaining tabs.
+- Switching panes during replay restores keyboard focus. Confirmed terminal closures release saved viewport state.
+- Rapidly reopening browser tabs restores the requested pages even when earlier updates are still pending.
+- Terminal search reports when no matches are found.
+
+### Improved
+
+- Large workspaces skip unchanged tab buttons when switching panes. Browser cleanup checks the retained tab list once per update.
+- Use **Pane actions** → **Find tab in pane** to search by name, website or file path. Press `/` when a tab has focus to open the finder.
+- Right-click a terminal and choose **Find in terminal** to search its output using the current selection.
+
 ## 0.9.1 - 2026-12-18
 
 Maintenance release fixing hardware FIDO2 / WebAuthn security key authentication with PIN verification on Linux.
