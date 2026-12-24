@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import type { AgencyCliProfile, AgencyRuntimeSession, WorkspacePaneLayout } from '@anvilary/workbench-shared';
+import type { AgencyCliProfile, AgencyRuntimeSession, LayoutPaneNode, WorkspacePaneLayout } from '@anvilary/workbench-shared';
 import { getPaneNodes } from '@anvilary/workbench-shared';
 import type { AgentConnection } from '../../connection/connection.js';
 import type { WorkspaceTab } from '../workspaces/workspace-model.js';
@@ -50,12 +50,10 @@ export function PersistentSessionPanes({
   const park = useRef<HTMLDivElement>(null);
   const nativeTabs = tabs.filter((tab): tab is Extract<WorkspaceTab, { kind: 'native' }> => tab.kind === 'native');
 
-  const placementKey = nativeTabs.map((tab) => {
-    const pane = getPaneNodes(layout.tree).find((item) => item.tabIds.includes(tab.id));
-    const paneVisible = !!pane && (!layout.maximizedPaneId || layout.maximizedPaneId === pane.id);
-    const selected = paneVisible && pane?.selectedTabId === tab.id;
-    return `${tab.id}:${paneVisible ? pane?.id ?? '' : ''}:${selected ? '1' : '0'}`;
-  }).join('|') + '#' + hostVersion;
+  const paneByTab = new Map<string, LayoutPaneNode>();
+  for (const pane of getPaneNodes(layout.tree)) {
+    for (const id of pane.tabIds) paneByTab.set(id, pane);
+  }
 
   useLayoutEffect(() => {
     const live = new Set(nativeTabs.map((tab) => tab.id));
@@ -67,13 +65,13 @@ export function PersistentSessionPanes({
         holder.dataset.tabId = tab.id;
         holders.current.set(tab.id, holder);
       }
-      const pane = getPaneNodes(layout.tree).find((item) => item.tabIds.includes(tab.id));
+      const pane = paneByTab.get(tab.id);
       const paneVisible = !!pane && (!layout.maximizedPaneId || layout.maximizedPaneId === pane.id);
       const host = pane && paneVisible ? paneHosts.current.get(pane.id) : undefined;
       const parent = host ?? park.current;
       if (parent && holder.parentElement !== parent) parent.appendChild(holder);
       const selected = paneVisible && pane?.selectedTabId === tab.id;
-      holder.hidden = !selected;
+      if (holder.hidden !== !selected) holder.hidden = !selected;
     }
     for (const [id, holder] of holders.current) {
       if (!live.has(id)) {
@@ -81,7 +79,7 @@ export function PersistentSessionPanes({
         holders.current.delete(id);
       }
     }
-  }, [placementKey, layout, nativeTabs, paneHosts]);
+  }, [paneByTab, hostVersion, layout, nativeTabs, paneHosts]);
 
   useLayoutEffect(() => {
     const map = holders.current;
@@ -102,7 +100,7 @@ export function PersistentSessionPanes({
           holder.dataset.tabId = tab.id;
           holders.current.set(tab.id, holder);
         }
-        const pane = getPaneNodes(layout.tree).find((item) => item.tabIds.includes(tab.id));
+        const pane = paneByTab.get(tab.id);
         const paneVisible = activeWorkspace && !!pane && (!layout.maximizedPaneId || layout.maximizedPaneId === pane.id);
         const active = paneVisible && pane?.selectedTabId === tab.id;
         const profile = tab.session.kind === 'agent'

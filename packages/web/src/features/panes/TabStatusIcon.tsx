@@ -41,8 +41,8 @@ export function resolvePaneTabStatus(
   return { status, dotClass };
 }
 
-export function PaneTabIcon({ tab, favicon }: { tab: WorkspaceTab; favicon?: string }): JSX.Element {
-  if (tab.kind === 'web') {
+export function PaneTabIcon({ kind, favicon }: { kind: 'web' | 'editor' | 'agent' | 'terminal'; favicon?: string }): JSX.Element {
+  if (kind === 'web') {
     if (favicon) {
       return (
         <span className="wb-tab-icon-wrapper" aria-hidden="true">
@@ -68,7 +68,7 @@ export function PaneTabIcon({ tab, favicon }: { tab: WorkspaceTab; favicon?: str
       </span>
     );
   }
-  if (tab.kind === 'editor') return <span aria-hidden="true">✎</span>;
-  if (tab.session?.kind === 'agent') return <span aria-hidden="true">◇</span>;
+  if (kind === 'editor') return <span aria-hidden="true">✎</span>;
+  if (kind === 'agent') return <span aria-hidden="true">◇</span>;
   return <span aria-hidden="true">&gt;_</span>;
 }

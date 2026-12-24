@@ -166,14 +166,15 @@ function PaneLeaf(props: Props & {
   // Node is a leaf Pane
   const isFocused = layout.focusedPaneId === node.id;
   const isMaximized = layout.maximizedPaneId === node.id;
-  const selectedTab = tabs.find((t) => t.id === node.selectedTabId);
+  const tabsById = new Map(tabs.map(tab => [tab.id, tab]));
+  const selectedTab = node.selectedTabId ? tabsById.get(node.selectedTabId) : undefined;
   const toolbarOpen = node.selectedTabId ? (props.browserToolbarOpen?.[node.selectedTabId] ?? false) : false;
   const tabDragPreview = useTabDragPreview();
   const activeSplitTarget =
     tabDragPreview?.splitTarget?.paneId === node.id ? tabDragPreview.splitTarget.direction : null;
 
   const paneTabs = node.tabIds
-    .map((id) => tabs.find((tab) => tab.id === id))
+    .map((id) => tabsById.get(id))
     .filter((tab): tab is WorkspaceTab => tab !== undefined);
   const [confirmingClosePane, setConfirmingClosePane] = useState<{ centerOn: Element | null } | null>(null);
   const pickerReturnTargetRef = useRef<{
@@ -330,7 +331,7 @@ function PaneLeaf(props: Props & {
     >
       <PaneHeader
         paneId={node.id}
-        tabIds={node.tabIds}
+        paneTabs={paneTabs}
         selectedTabId={node.selectedTabId}
         tabs={tabs}
         profiles={profiles}
@@ -343,7 +344,7 @@ function PaneLeaf(props: Props & {
         splitDownReason={splitDownReason}
         moveDisabled={!!layout.maximizedPaneId || totalLeaves < 2 || !online || busy}
         destinations={getPaneNodes(layout.tree).filter(p => p.id !== node.id).map((p) => {
-          const tab = tabs.find(tab => tab.id === p.selectedTabId);
+          const tab = p.selectedTabId ? tabsById.get(p.selectedTabId) : undefined;
           return { id: p.id, title: t('agency.splits.swapWith', { number: getPaneNodes(layout.tree).findIndex(item => item.id === p.id) + 1, title: tab?.kind === 'web' ? tab.web.title : tab?.kind === 'editor' ? tab.editor.title : tab?.session.tab?.name ?? t('agency.tabs.empty') }) };
         })}
         onSwapPane={props.onSwapPane}

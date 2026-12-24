@@ -49,13 +49,13 @@ export function SessionPane({
   const warm = useTerminalWarm(live && session.terminalId ? session.terminalId : null, active);
 
   useEffect(() => {
-    if (!session.tab) return;
+    if (!active || !session.tab) return;
     const id = session.tab.id;
     let frame = 0;
     const check = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() =>
-        onDisplayed(id, active && online && !document.hidden && (!live || rendered)),
+        onDisplayed(id, online && !document.hidden && (!live || rendered)),
       );
     };
     check();

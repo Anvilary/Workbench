@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useLayoutEffect, useEffect, useRef, useState } from 'react';
 import type { AgencyCliProfile, AgencyRuntimeSession, MawActivityState, RecentlyClosedTab, RuntimeSessionId, WorkspaceId, BrowserFavorite, SearchEngine } from '@anvilary/workbench-shared';
 import { t } from '../../i18n/index.js';
 import { getActionShortcutLabel, useResolvedShortcuts } from '../settings/shortcut-registry.js';
@@ -16,7 +16,7 @@ import { useTabPointerDrag } from './useTabPointerDrag.js';
 
 interface Props {
   paneId: string;
-  tabIds: string[];
+  paneTabs: WorkspaceTab[];
   selectedTabId: string | null;
   tabs: WorkspaceTab[];
   profiles: readonly AgencyCliProfile[];
@@ -68,9 +68,54 @@ interface Props {
   favicons?: Record<string, string>;
 }
 
+// The workspace snapshot can replace every tab object on a single selection.
+// Pass only the fields that affect the button so unchanged tabs skip reconciliation.
+const TabButton = memo(function TabButton({
+  id, kind, favicon, label, renameTitle, status, tone, selected, online, onSelect, onRename,
+}: {
+  id: string;
+  kind: React.ComponentProps<typeof PaneTabIcon>['kind'];
+  favicon?: string;
+  label: string;
+  renameTitle: string;
+  status: string;
+  tone: string;
+  selected: boolean;
+  online: boolean;
+  onSelect: (id: string) => void;
+  onRename: (id: string, element: HTMLElement) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="tab"
+      id={`tab-${id}`}
+      aria-selected={selected}
+      tabIndex={selected ? 0 : -1}
+      disabled={!online}
+      title={`${label} · ${status}`}
+      aria-keyshortcuts="F2 Alt+ArrowLeft Alt+ArrowRight"
+      onClick={() => onSelect(id)}
+      onDoubleClick={(event) => onRename(id, event.currentTarget)}
+      onKeyDown={(event) => {
+        if (event.key === 'F2') {
+          event.preventDefault();
+          onRename(id, event.currentTarget);
+        }
+      }}
+    >
+      <span className="wb-tab-icon" aria-hidden="true">
+        <PaneTabIcon kind={kind} favicon={favicon} />
+      </span>
+      <span className="agency-truncate" title={renameTitle}>{label}</span>
+      <StatusDot tone={tone} ariaLabel={status} />
+    </button>
+  );
+});
+
 export function PaneHeader({
   paneId,
-  tabIds,
+  paneTabs,
   selectedTabId,
   tabs,
   profiles,
@@ -193,10 +238,6 @@ export function PaneHeader({
   const splitDownAllowed = canSplitDown !== undefined ? canSplitDown : canSplit;
   const strip = useRef<HTMLDivElement | null>(null);
 
-  const paneTabs = tabIds
-    .map((id) => tabs.find((t) => t.id === id))
-    .filter((t): t is WorkspaceTab => t !== undefined);
-
   const {
     dragPreview,
     dragState,
@@ -218,7 +259,7 @@ export function PaneHeader({
     reportError,
   });
 
-  useHorizontalWheelScroll(strip, tabIds.length);
+  useHorizontalWheelScroll(strip, paneTabs.length);
 
   useEffect(() => {
     if (dragPreview) return;
@@ -270,11 +311,18 @@ export function PaneHeader({
     else if (action === 'file') onOpenFileClick?.();
   }
 
-  function beginRename(tabId: string, element: HTMLElement | null) {
+  const beginRename = useCallback((tabId: string, element: HTMLElement | null) => {
     const host = element?.closest<HTMLElement>('.wb-session-tab');
     setRenameWidth(host?.getBoundingClientRect().width ?? null);
     setRenamingTabId(tabId);
-  }
+  }, []);
+
+  // Keep the click handler stable across selection changes, using the latest committed pane.
+  const selectTab = useRef(onSelectTab);
+  useLayoutEffect(() => { selectTab.current = onSelectTab; }, [onSelectTab]);
+  const handleSelect = useCallback((id: string) => {
+    if (Date.now() >= suppressTabClickUntil.current) selectTab.current(id);
+  }, [suppressTabClickUntil]);
 
   return (
     <div
@@ -360,7 +408,7 @@ export function PaneHeader({
               {isRenaming ? (
                 <div className="wb-tab-rename-row">
                   <span className="wb-tab-icon" aria-hidden="true">
-                    <PaneTabIcon tab={tab} favicon={tabFavicon} />
+                    <PaneTabIcon kind={tab.kind === 'native' ? tab.session.kind : tab.kind} favicon={tabFavicon} />
                   </span>
                   <TabNameInput
                     name={displayName}
@@ -384,39 +432,19 @@ export function PaneHeader({
                   <StatusDot tone={dotClass} ariaLabel={status} />
                 </div>
               ) : (
-                <button
-                  type="button"
-                  role="tab"
-                  id={`tab-${tab.id}`}
-                  aria-selected={isSelected}
-                  tabIndex={isSelected ? 0 : -1}
-                  disabled={!online}
-                  title={`${displayName}${isUnsaved ? ' •' : ''} · ${status}`}
-                  aria-keyshortcuts="F2 Alt+ArrowLeft Alt+ArrowRight"
-                  onClick={(event) => {
-                    if (Date.now() < suppressTabClickUntil.current) { event.preventDefault(); return; }
-                    onSelectTab(tab.id);
-                  }}
-                  onDoubleClick={(event) => beginRename(tab.id, event.currentTarget)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'F2') {
-                      e.preventDefault();
-                      beginRename(tab.id, e.currentTarget);
-                    }
-                  }}
-                >
-                  <span className="wb-tab-icon" aria-hidden="true">
-                    <PaneTabIcon tab={tab} favicon={tabFavicon} />
-                  </span>
-                  <span
-                    className="agency-truncate"
-                    title={t('agency.web.rename')}
-                    onDoubleClick={(event) => beginRename(tab.id, event.currentTarget)}
-                  >
-                    {displayName}{isUnsaved ? ' •' : ''}
-                  </span>
-                  <StatusDot tone={dotClass} ariaLabel={status} />
-                </button>
+                <TabButton
+                  id={tab.id}
+                  kind={tab.kind === 'native' ? tab.session.kind : tab.kind}
+                  favicon={tabFavicon}
+                  label={displayName + (isUnsaved ? ' •' : '')}
+                  renameTitle={t('agency.web.rename')}
+                  status={status}
+                  tone={dotClass}
+                  selected={isSelected}
+                  online={online}
+                  onSelect={handleSelect}
+                  onRename={beginRename}
+                />
               )}
               <button
                 type="button"
